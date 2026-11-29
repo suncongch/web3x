@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{{ guide_title }} - Web3X{% endblock %}
+{% block title %}{{ tutorial_text('title', guide_title) }} - Web3X{% endblock %}
 
 {% block extra_css %}
 <style>
@@ -43,10 +43,15 @@
 </style>
 {% endblock %}
 
+{% macro editable_text(key, label) -%}
+    {{ tutorial_text(key, caller(), label) }}
+{%- endmacro %}
+
 {% set screenshots = namespace(number=0) %}
 {% macro screenshot(file, caption) %}
 {% set screenshots.number = screenshots.number + 1 %}
 {% set image = annotations[file] %}
+{% set caption = tutorial_text('caption-' ~ file, caption, '图片说明 ' ~ screenshots.number) %}
 <figure>
     <button type="button" class="guide-zoom" aria-haspopup="dialog" aria-label="查看大图：{{ caption }}">
         <span class="guide-image" style="--guide-image-ratio: {{ image.width / image.height }}">
@@ -62,7 +67,7 @@
                 <text x="{{ label.at[0] }}%" y="{{ label.at[1] }}%" text-anchor="middle" dominant-baseline="central"
                       font-size="{{ image.width * 0.041 }}"
                       stroke-width="{{ image.width * 0.002 }}">
-                    {% set lines = label.text.splitlines() %}
+                    {% set lines = tutorial_text('label-' ~ file ~ '-' ~ loop.index, label.text, '图片 ' ~ screenshots.number ~ ' 的标注 ' ~ loop.index).splitlines() %}
                     {% for line in lines %}
                     <tspan x="{{ label.at[0] }}%" dy="{{ -(lines|length - 1) * 0.55 if loop.first else 1.1 }}em">{{ line }}</tspan>
                     {% endfor %}

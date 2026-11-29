@@ -8,6 +8,10 @@
 {% endblock %}
 {% block content %}
 <section class="card" style="margin-bottom: 24px;">
+    <h2>教程管理</h2>
+    <a href="{{ url_for('admin_tutorials') }}">编辑平台教程</a>
+</section>
+<section class="card" style="margin-bottom: 24px;">
     <h2>分流规则缓存</h2>
     <p>缓存有效期为 7 天，订阅请求会在到期时刷新；刷新失败时保留上次成功的缓存。</p>
     {% with messages = get_flashed_messages(with_categories=true, category_filter=['success', 'error']) %}

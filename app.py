@@ -1,3 +1,4 @@
+from markupsafe import Markup
 from flask import (Flask, Response, abort, current_app, g, render_template, request,
                    redirect, url_for, session, jsonify, flash, send_file)
 from werkzeug.exceptions import NotFound
@@ -911,22 +912,90 @@ def tutorial():
         return redirect(url_for('login'))
     return render_template('tutorial.html', username=session.get('username'))
 
+TUTORIAL_TITLES = {
+    'mac': 'FlClash macOS 使用教程',
+    'android': 'FlClash 安卓使用教程',
+    'pc': 'FlClash Windows 使用教程',
+    'ios': 'Shadowrocket iOS 使用教程',
+}
+
+
+def render_platform_tutorial(platform, edits, fields=None):
+    annotations_path = Path(app.root_path) / 'data' / f'{platform}_tutorial_annotations.json'
+    with annotations_path.open(encoding='utf-8') as source:
+        annotations = json.load(source)
+
+    def tutorial_text(key, default, label=None):
+        if fields is not None and label is not None:
+            fields[key] = (label, default.striptags() if isinstance(default, Markup) else default)
+        return edits.get(key, default)
+
+    return render_template(f'tutorials/{platform}.html', username=session.get('username'),
+                           annotations=annotations, platform=platform, guide_title=TUTORIAL_TITLES[platform],
+                           tutorial_text=tutorial_text)
+
+
 @app.route('/tutorial/mac', defaults={'platform': 'mac'})
 @app.route('/tutorial/<any(android,pc,ios):platform>')
 def platform_tutorial(platform):
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    titles = {
-        'mac': 'FlClash macOS 使用教程',
-        'android': 'FlClash 安卓使用教程',
-        'pc': 'FlClash Windows 使用教程',
-        'ios': 'Shadowrocket iOS 使用教程',
-    }
-    annotations_path = Path(app.root_path) / 'data' / f'{platform}_tutorial_annotations.json'
-    with annotations_path.open(encoding='utf-8') as source:
-        annotations = json.load(source)
-    return render_template(f'tutorials/{platform}.html', username=session.get('username'),
-                           annotations=annotations, platform=platform, guide_title=titles[platform])
+    setting = db.session.get(AppSetting, f'tutorial_{platform}')
+    return render_platform_tutorial(platform, json.loads(setting.value) if setting else {})
+
+
+@app.route('/admin/tutorials', defaults={'platform': 'mac'}, methods=['GET', 'POST'])
+@app.route('/admin/tutorials/<any(mac,android,pc,ios):platform>', methods=['GET', 'POST'])
+def admin_tutorials(platform):
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    if request.method == 'POST':
+        verify_admin_csrf()
+
+    key = f'tutorial_{platform}'
+    setting = db.session.get(AppSetting, key)
+    stored = setting.value if setting else ''
+    edits = json.loads(stored) if stored else {}
+    revision = hashlib.sha256(stored.encode('utf-8')).hexdigest()
+    fields = {}
+    render_platform_tutorial(platform, {}, fields)
+    error = None
+    status = 200
+    if request.method == 'POST':
+        submitted = {field: request.form.get(field, default).strip()
+                     for field, (_, default) in fields.items()}
+        if request.form.get('revision') != revision:
+            error, status = '教程已被更新，请刷新后重新编辑。', 409
+        elif any(len(value) > 2000 for value in submitted.values()):
+            error, status = '每个字段最多 2000 个字符。', 400
+            edits = submitted
+        else:
+            changes = {field: value for field, value in submitted.items()
+                       if (value or field.startswith('label-')) and value != fields[field][1]}
+            packed = json.dumps(changes, ensure_ascii=False)
+            try:
+                if setting is None:
+                    db.session.add(AppSetting(key=key, value=packed))
+                else:
+                    result = db.session.query(AppSetting).filter_by(key=key, value=stored).update({'value': packed})
+                    if result != 1:
+                        db.session.rollback()
+                        abort(409, '教程已被更新，请刷新后重新编辑')
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                abort(409, '教程已被更新，请刷新后重新编辑')
+            except SQLAlchemyError:
+                db.session.rollback()
+                current_app.logger.exception('保存教程失败')
+                error, status = '保存失败，请稍后重试。', 500
+                edits = submitted
+            else:
+                return redirect(url_for('admin_tutorials', platform=platform, saved=1))
+    return render_template('admin_tutorials.html', platform=platform, titles=TUTORIAL_TITLES,
+                           csrf_token=admin_csrf_token(), fields=fields, edits=edits,
+                           revision=revision, error=error), status
 
 
 @app.route('/support')

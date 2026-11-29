@@ -1,8 +1,8 @@
 {% extends "tutorials/guide.html" %}
 
 {% block guide_content %}
-    <h1>{{ guide_title }}</h1>
-    <p>在 Windows 上导入 FlClash 订阅、选择节点并启动系统代理。</p>
+    <h1>{% call editable_text('title', '教程标题') %}{{ guide_title }}{% endcall %}</h1>
+    <p>{% call editable_text('intro-p-2', '段落') %}在 Windows 上导入 FlClash 订阅、选择节点并启动系统代理。{% endcall %}</p>
     <nav aria-label="教程目录">
         <ul>
             <li><a href="#subscription">导入订阅</a></li>
@@ -12,11 +12,11 @@
     </nav>
 
     <section id="subscription">
-        <h2>1. 导入订阅</h2>
+        <h2>{% call editable_text('subscription-h2-1', '章节标题') %}1. 导入订阅{% endcall %}</h2>
         <ol>
-            <li>从 <a href="{{ url_for('home') }}#subscription-heading">Web3X 主页的订阅管理</a>复制 FlClash 订阅链接，也可以使用客服消息中的订阅链接。</li>
-            <li>打开 FlClash，从左侧进入「配置」，点击右下角的「＋」，选择「URL」。</li>
-            <li>在导入窗口中粘贴完整订阅链接并点击「提交」。返回配置列表，点击刚导入的配置卡片。</li>
+            <li>{% call editable_text('subscription-li-2', '操作步骤') %}从 <a href="{{ url_for('home') }}#subscription-heading">Web3X 主页的订阅管理</a>复制 FlClash 订阅链接，也可以使用客服消息中的订阅链接。{% endcall %}</li>
+            <li>{% call editable_text('subscription-li-3', '操作步骤') %}打开 FlClash，从左侧进入「配置」，点击右下角的「＋」，选择「URL」。{% endcall %}</li>
+            <li>{% call editable_text('subscription-li-4', '操作步骤') %}在导入窗口中粘贴完整订阅链接并点击「提交」。返回配置列表，点击刚导入的配置卡片。{% endcall %}</li>
         </ol>
         <div class="guide-images">
             {{ screenshot('dashboard', '从左侧进入「配置」') }}
@@ -29,10 +29,10 @@
     </section>
 
     <section id="nodes">
-        <h2>2. 测速和选择节点</h2>
+        <h2>{% call editable_text('nodes-h2-1', '章节标题') %}2. 测速和选择节点{% endcall %}</h2>
         <ol>
-            <li>打开左侧的「代理」，点击右下角的测速按钮。</li>
-            <li>在「节点选择」中选一个有延迟数值的节点。原稿建议优先测试新加坡和日本节点，以当前测速结果为准。</li>
+            <li>{% call editable_text('nodes-li-2', '操作步骤') %}打开左侧的「代理」，点击右下角的测速按钮。{% endcall %}</li>
+            <li>{% call editable_text('nodes-li-3', '操作步骤') %}在「节点选择」中选一个有延迟数值的节点。原稿建议优先测试新加坡和日本节点，以当前测速结果为准。{% endcall %}</li>
         </ol>
         <div class="guide-images">
             {{ screenshot('test-nodes', '点击右下角的测速按钮') }}
@@ -41,10 +41,10 @@
     </section>
 
     <section id="connect">
-        <h2>3. 启动并测试连接</h2>
+        <h2>{% call editable_text('connect-h2-1', '章节标题') %}3. 启动并测试连接{% endcall %}</h2>
         <ol>
-            <li>返回「仪表盘」，开启「系统代理」，点击右下角的启动按钮。</li>
-            <li>出现运行计时后，在浏览器中打开网页测试连接。</li>
+            <li>{% call editable_text('connect-li-2', '操作步骤') %}返回「仪表盘」，开启「系统代理」，点击右下角的启动按钮。{% endcall %}</li>
+            <li>{% call editable_text('connect-li-3', '操作步骤') %}出现运行计时后，在浏览器中打开网页测试连接。{% endcall %}</li>
         </ol>
         <div class="guide-images">
             {{ screenshot('start', '在仪表盘启动 FlClash') }}
