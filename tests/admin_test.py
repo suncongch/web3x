@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 from pathlib import Path
 import re
 import time
@@ -9,8 +10,8 @@ from unittest.mock import patch
 from flask import Flask
 from werkzeug.security import generate_password_hash
 
-from app import (AppSetting, Order, Ticket, TicketAttachment, TicketMessage, TicketMessageImage,
-                 User, app, db, protect_admin_responses)
+from app import (AppSetting, Order, PasswordReset, SubscriptionToken, Ticket, TicketAttachment, TicketMessage, TicketMessageImage,
+                 User, app, clear_invalid_user_session, db, protect_admin_responses)
 
 
 class AdminTest(unittest.TestCase):
@@ -118,6 +119,69 @@ class AdminTest(unittest.TestCase):
             'csrf_token': self.csrf(page),
         }).status_code, 302)
         self.assertEqual(self.client.get('/admin').status_code, 302)
+
+    def test_deleted_user_can_register_again_without_old_data(self):
+        self.app.before_request(clear_invalid_user_session)
+        old_client = self.app.test_client()
+        with old_client.session_transaction() as session:
+            session.update(user_id=self.user_id, username='<alice>')
+        db.session.add_all([
+            SubscriptionToken(user_id=self.user_id, token='old-token'),
+            PasswordReset(user_id=self.user_id, code_hash='old-code'),
+            AppSetting(key=f'user_inbounds_{self.user_id}', value='[2]'),
+        ])
+        db.session.commit()
+        upload_dir = Path(self.app.instance_path) / 'ticket_uploads'
+        filenames = [self.attachment.stored_name, self.message_image.stored_name]
+
+        self.login()
+        token = self.csrf(self.client.get('/admin'))
+        with patch('app.ThreeXUI') as panel:
+            panel.return_value.find_client.side_effect = [{'email': 'alice@example.com'}, None]
+            response = self.client.post(f'/admin/users/{self.user_id}/delete', data={'csrf_token': token})
+            self.assertEqual(response.status_code, 302)
+            panel.return_value.delete_client.assert_called_once_with('alice@example.com')
+
+        old = db.session.get(User, self.user_id)
+        self.assertIsNotNone(old.deleted_at)
+        self.assertNotEqual(old.username, '<alice>')
+        self.assertNotEqual(old.email, 'alice@example.com')
+        self.assertIsNone(db.session.get(SubscriptionToken, self.user_id))
+        self.assertIsNone(db.session.get(PasswordReset, self.user_id))
+        self.assertIsNone(db.session.get(AppSetting, f'user_inbounds_{self.user_id}'))
+        self.assertEqual(Order.query.filter_by(user_id=self.user_id).count(), 0)
+        self.assertEqual(Order.query.filter_by(user_id=self.other_id).count(), 1)
+        self.assertEqual(Ticket.query.filter_by(user_id=self.user_id).count(), 0)
+        self.assertEqual(TicketMessage.query.count(), 0)
+        self.assertTrue(all(not (upload_dir / name).exists() for name in filenames))
+
+        customer = self.app.test_client()
+        self.assertEqual(customer.post('/register', data={
+            'username': '<alice>', 'email': 'alice@example.com', 'password': 'new-password',
+            'confirm_password': 'new-password',
+        }).location, '/home')
+        new = User.query.filter_by(username='<alice>').one()
+        self.assertNotEqual(new.id, self.user_id)
+        self.assertEqual(Order.query.filter_by(user_id=new.id).count(), 0)
+        self.assertFalse(new.can_use_external_nodes)
+        self.assertEqual(old_client.get('/home').location, '/login')
+        self.assertEqual(customer.post('/login', data={
+            'username': '<alice>', 'password': 'new-password',
+        }).location, '/home')
+
+    def test_re_registration_clears_a_legacy_soft_deleted_user(self):
+        old = db.session.get(User, self.user_id)
+        old.deleted_at = datetime.utcnow()
+        old.password = ''
+        db.session.commit()
+        self.assertEqual(self.client.post('/register', data={
+            'username': '<alice>', 'email': 'alice@example.com', 'password': 'new-password',
+            'confirm_password': 'new-password',
+        }).location, '/home')
+        self.assertNotEqual(User.query.filter_by(username='<alice>').one().id, self.user_id)
+        self.assertEqual(Order.query.filter_by(user_id=self.user_id).count(), 0)
+        self.assertEqual(Ticket.query.filter_by(user_id=self.user_id).count(), 0)
+        self.assertEqual(User.query.filter_by(email='alice@example.com').count(), 1)
 
     def test_user_and_order_data_are_scoped_and_escaped(self):
         self.login()

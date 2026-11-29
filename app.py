@@ -575,6 +575,51 @@ def lock_active_user(user_id):
         {'deleted_at': None}, synchronize_session=False) == 1
 
 
+def delete_ticket_records(ticket):
+    filenames = {attachment.stored_name for attachment in ticket.attachments}
+    filenames.update(image.stored_name for message in ticket.messages for image in message.images)
+    db.session.delete(ticket)
+    return filenames
+
+
+def cleanup_ticket_uploads(filenames):
+    upload_dir = Path(current_app.instance_path) / 'ticket_uploads'
+    cleanup_failed = False
+    for filename in filenames:
+        try:
+            if filename in ('', '.', '..') or Path(filename).name != filename:
+                raise ValueError('工单附件文件名无效')
+            (upload_dir / filename).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            cleanup_failed = True
+            current_app.logger.exception('清理已删除工单的附件失败')
+    return not cleanup_failed
+
+
+def erase_user_records(user):
+    tickets = (Ticket.query.options(selectinload(Ticket.attachments),
+                                    selectinload(Ticket.messages).selectinload(TicketMessage.images))
+               .filter_by(user_id=user.id).all())
+    filenames = set()
+    for ticket in tickets:
+        filenames.update(delete_ticket_records(ticket))
+
+    Order.query.filter_by(user_id=user.id).delete()
+    SubscriptionToken.query.filter_by(user_id=user.id).delete()
+    PasswordReset.query.filter_by(user_id=user.id).delete()
+    AppSetting.query.filter_by(key=f'user_inbounds_{user.id}').delete()
+
+    # Keep the retired primary key so an old session can never refer to a new account.
+    retired_identity = 'deleted-' + secrets.token_hex(16)
+    user.username = retired_identity
+    user.email = retired_identity
+    user.password = ''
+    user.can_use_external_nodes = False
+    user.session_version = 0
+    user.deleted_at = user.deleted_at or datetime.utcnow()
+    return filenames
+
+
 @app.route('/admin/users/<int:user_id>/delete', methods=['GET', 'POST'])
 def admin_delete_user(user_id):
     username, password_hash = admin_configuration()
@@ -595,11 +640,8 @@ def admin_delete_user(user_id):
                     current_app.logger.warning('3x-ui 删除请求失败，正在核实结果：user_id=%s', user_id)
                 if panel.find_client(user.username, user.email) is not None:
                     raise PanelError('3x-ui 客户端仍存在')
-            user.deleted_at = datetime.utcnow()
-            user.password = ''
-            user.can_use_external_nodes = False
-            SubscriptionToken.query.filter_by(user_id=user_id).delete()
-            AppSetting.query.filter_by(key=f'user_inbounds_{user_id}').delete()
+            removed_username = user.username
+            filenames = erase_user_records(user)
             db.session.commit()
         except PanelError:
             db.session.rollback()
@@ -611,7 +653,10 @@ def admin_delete_user(user_id):
             current_app.logger.exception('删除用户失败：user_id=%s', user_id)
             return render_template('admin_delete_user.html', user=user, csrf_token=admin_csrf_token(),
                                    error='保存删除状态失败，请重试。'), 500
-        flash(f'已删除用户 {user.username}。', 'success')
+        if cleanup_ticket_uploads(filenames):
+            flash(f'已删除用户 {removed_username} 及其记录。', 'success')
+        else:
+            flash(f'用户 {removed_username} 已删除，部分工单附件文件未能清理。', 'error')
         return redirect(url_for('admin_users'))
     return render_template('admin_delete_user.html', user=user, csrf_token=admin_csrf_token())
 
@@ -621,7 +666,8 @@ def admin_user_orders(user_id):
     username, password_hash = admin_configuration()
     if not admin_authenticated(username, password_hash):
         return redirect(url_for('admin_login'))
-    user = User.query.with_entities(User.id, User.username, User.email).filter_by(id=user_id).first_or_404()
+    user = (User.query.with_entities(User.id, User.username, User.email)
+            .filter_by(id=user_id, deleted_at=None).first_or_404())
     orders = (Order.query.with_entities(Order.id, Order.product_name, Order.price, Order.status, Order.created_at)
               .filter_by(user_id=user_id).order_by(Order.id.desc())
               .paginate(page=admin_page_number(), per_page=25, error_out=False))
@@ -727,9 +773,7 @@ def admin_delete_ticket(ticket_id):
         ticket = (Ticket.query.options(selectinload(Ticket.attachments),
                                        selectinload(Ticket.messages).selectinload(TicketMessage.images))
                   .filter_by(id=ticket_id).first_or_404())
-        filenames = {attachment.stored_name for attachment in ticket.attachments}
-        filenames.update(image.stored_name for message in ticket.messages for image in message.images)
-        db.session.delete(ticket)
+        filenames = delete_ticket_records(ticket)
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
@@ -737,17 +781,7 @@ def admin_delete_ticket(ticket_id):
         flash('删除工单失败，请重试。', 'error')
         return redirect(url_for('admin_tickets', ticket_id=ticket_id))
 
-    upload_dir = Path(current_app.instance_path) / 'ticket_uploads'
-    cleanup_failed = False
-    for filename in filenames:
-        try:
-            if filename in ('', '.', '..') or Path(filename).name != filename:
-                raise ValueError('工单附件文件名无效')
-            (upload_dir / filename).unlink(missing_ok=True)
-        except (OSError, ValueError):
-            cleanup_failed = True
-            current_app.logger.exception('清理工单附件失败：ticket_id=%s', ticket_id)
-    if cleanup_failed:
+    if not cleanup_ticket_uploads(filenames):
         flash(f'工单 #{ticket_id} 已删除，部分附件文件未能清理。', 'error')
     else:
         flash(f'已删除工单 #{ticket_id}。', 'success')
@@ -999,30 +1033,45 @@ def register():
                 r'[^@\s/\\]+@[^@\s/\\]+', email)):
             return render_template('register.html', error='请输入有效的邮箱地址')
 
-        if User.query.filter_by(username=username).first():
-            return render_template('register.html', error='用户名已存在')
-
-        if email and User.query.filter_by(email=email).first():
-            return render_template('register.html', error='邮箱已注册')
-
-        if not email:
-            for _ in range(10):
-                email = random_client_email()
-                if not User.query.filter_by(email=email).first():
-                    break
-            else:
-                app.logger.error('生成客户端邮箱失败：随机值重复次数过多')
-                return render_template('register.html', error='生成客户端邮箱失败，请稍后重试')
-
-        user = User(username=username, email=email)
-        user.set_password(password)
-        db.session.add(user)
+        matching_users = User.query.filter(
+            (User.username == username) | (User.email == email) if email else User.username == username)
+        filenames = set()
         try:
+            # Take the SQLite write lock before resolving which identifiers can be reused.
+            matching_users.filter(User.deleted_at.is_not(None)).update(
+                {'deleted_at': User.deleted_at}, synchronize_session=False)
+            matches = matching_users.all()
+            if any(user.deleted_at is None and user.username == username for user in matches):
+                db.session.rollback()
+                return render_template('register.html', error='用户名已存在')
+            if email and any(user.deleted_at is None and user.email == email for user in matches):
+                db.session.rollback()
+                return render_template('register.html', error='邮箱已注册')
+
+            if not email:
+                for _ in range(10):
+                    email = random_client_email()
+                    if not User.query.filter_by(email=email).first():
+                        break
+                else:
+                    db.session.rollback()
+                    app.logger.error('生成客户端邮箱失败：随机值重复次数过多')
+                    return render_template('register.html', error='生成客户端邮箱失败，请稍后重试')
+
+            for deleted_user in matches:
+                if deleted_user.deleted_at is not None:
+                    filenames.update(erase_user_records(deleted_user))
+            db.session.flush()
+
+            user = User(username=username, email=email)
+            user.set_password(password)
+            db.session.add(user)
             db.session.commit()
         except SQLAlchemyError:
             db.session.rollback()
             return render_template('register.html', error='注册保存失败，请联系管理员检查面板')
 
+        cleanup_ticket_uploads(filenames)
         start_user_session(user)
         return redirect(url_for('home'))
 
@@ -1550,8 +1599,9 @@ def support_add_ticket_message():
     if image_error:
         return fail(image_error)
     try:
-        Ticket.query.filter_by(user_id=session['user_id']).update(
-            {'updated_at': Ticket.updated_at}, synchronize_session=False)
+        if not lock_active_user(session['user_id']):
+            db.session.rollback()
+            return fail('账号已失效，请重新登录。', 401)
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('保存回复前无法锁定工单')
