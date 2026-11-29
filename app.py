@@ -697,6 +697,45 @@ def admin_update_ticket_notification_settings():
     return redirect(url_for('admin_tickets'))
 
 
+@app.route('/admin/tickets/<int:ticket_id>/delete', methods=['POST'])
+def admin_delete_ticket(ticket_id):
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    verify_admin_csrf()
+    try:
+        # Serialize the cascade with replies so a message cannot arrive during deletion.
+        Ticket.query.filter_by(id=ticket_id).update({'updated_at': Ticket.updated_at}, synchronize_session=False)
+        ticket = (Ticket.query.options(selectinload(Ticket.attachments),
+                                       selectinload(Ticket.messages).selectinload(TicketMessage.images))
+                  .filter_by(id=ticket_id).first_or_404())
+        filenames = {attachment.stored_name for attachment in ticket.attachments}
+        filenames.update(image.stored_name for message in ticket.messages for image in message.images)
+        db.session.delete(ticket)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('删除工单失败：ticket_id=%s', ticket_id)
+        flash('删除工单失败，请重试。', 'error')
+        return redirect(url_for('admin_tickets', ticket_id=ticket_id))
+
+    upload_dir = Path(current_app.instance_path) / 'ticket_uploads'
+    cleanup_failed = False
+    for filename in filenames:
+        try:
+            if filename in ('', '.', '..') or Path(filename).name != filename:
+                raise ValueError('工单附件文件名无效')
+            (upload_dir / filename).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            cleanup_failed = True
+            current_app.logger.exception('清理工单附件失败：ticket_id=%s', ticket_id)
+    if cleanup_failed:
+        flash(f'工单 #{ticket_id} 已删除，部分附件文件未能清理。', 'error')
+    else:
+        flash(f'已删除工单 #{ticket_id}。', 'success')
+    return redirect(url_for('admin_tickets'))
+
+
 @app.route('/admin/tickets/<int:ticket_id>', methods=['POST'])
 def admin_update_ticket(ticket_id):
     username, password_hash = admin_configuration()
@@ -795,6 +834,12 @@ def admin_add_ticket_message(ticket_id):
     image_specs, image_error = validate_ticket_images(files)
     if image_error:
         return fail(image_error)
+    try:
+        Ticket.query.filter_by(id=ticket_id).update({'updated_at': Ticket.updated_at}, synchronize_session=False)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存回复前无法锁定工单')
+        return fail('发送失败，请稍后重试。', 500)
     ticket = Ticket.query.filter_by(id=ticket_id).first_or_404()
     message_text = content or ''
     saved_paths = []
@@ -1271,6 +1316,13 @@ def support_add_ticket_message():
     image_specs, image_error = validate_ticket_images(files)
     if image_error:
         return fail(image_error)
+    try:
+        Ticket.query.filter_by(user_id=session['user_id']).update(
+            {'updated_at': Ticket.updated_at}, synchronize_session=False)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存回复前无法锁定工单')
+        return fail('发送失败，请稍后重试。', 500)
     ticket = current_user_ticket(session['user_id'])
     if ticket is None:
         initial_content = content or '用户发送了图片'

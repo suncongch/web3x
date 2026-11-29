@@ -39,6 +39,9 @@
         .ticket-link.active { background: #edf2ff; }
         .ticket-meta { font-size: 12px; color: #718096; margin-top: 4px; }
         .chat-card { border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; display: grid; grid-template-rows: auto 1fr auto auto; min-height: 680px; }
+        .ticket-delete-form { margin-top: 10px; }
+        .ticket-delete-form button { background: #9b2c2c; }
+        .ticket-delete-form button:hover { background: #742a2a; }
         .chat-head { padding: 12px; border-bottom: 1px solid #edf2f7; }
         .chat-window { padding: 12px; overflow-y: auto; max-height: 420px; background: #f8fafc; display: grid; gap: 10px; }
         .message-row { max-width: 86%; display: flex; flex-direction: column; gap: 4px; }
@@ -86,6 +89,12 @@
                 <strong>{{ selected_ticket.user.username }}</strong>（{{ selected_ticket.user.email }}）<br>
                 <span class="ticket-meta">工单 #{{ selected_ticket.id }} · {{ selected_ticket.category }} · 创建于 {{ selected_ticket.created_at.strftime('%Y-%m-%d %H:%M:%S') if selected_ticket.created_at else '—' }}</span>
                 <span id="admin-chat-status">状态：{{ status_labels[selected_ticket.status] }}</span>
+                <form class="ticket-delete-form" method="post"
+                      action="{{ url_for('admin_delete_ticket', ticket_id=selected_ticket.id) }}"
+                      onsubmit="return confirm('确定删除工单 #{{ selected_ticket.id }} 及其消息和附件吗？');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit">删除工单</button>
+                </form>
             </div>
             <div id="admin-chat-window" class="chat-window" data-ticket-id="{{ selected_ticket.id }}">
                 {% if selected_ticket.messages %}
