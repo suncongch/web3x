@@ -11,11 +11,16 @@ import logging
 import os
 import re
 import secrets
+import smtplib
+import ssl
 import string
 import hashlib
 import hmac
 import time
 from datetime import datetime
+from email.errors import MessageError
+from email.headerregistry import Address
+from email.message import EmailMessage
 from pathlib import Path
 from dotenv import dotenv_values, load_dotenv
 from sqlalchemy import inspect
@@ -674,6 +679,33 @@ def admin_update_ticket(ticket_id):
     return redirect(url_for('admin_tickets', ticket_id=ticket.id))
 
 
+def notify_support_reply(ticket):
+    sender = os.environ.get('GMAIL_SMTP_USERNAME', '').strip()
+    password = ''.join(os.environ.get('GMAIL_SMTP_APP_PASSWORD', '').split())
+    user = ticket.user
+    if not sender or not password or user is None or user.deleted_at is not None or '@' not in user.email:
+        return
+
+    body = '你收到了一条新的 Web3X 客服回复。请登录网站，在「客服」页面查看消息。'
+    try:
+        body += f"\n\n{public_url()}{url_for('support')}"
+    except SubscriptionError:
+        pass
+
+    try:
+        email = EmailMessage()
+        email['From'] = Address(display_name='Web3X 客服', addr_spec=sender)
+        email['To'] = Address(addr_spec=user.email)
+        email['Subject'] = 'Web3X 有新的客服回复'
+        email.set_content(body)
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=5, context=ssl.create_default_context()) as smtp:
+            smtp.login(sender, password)
+            smtp.send_message(email)
+    except (OSError, ValueError, MessageError) as exc:
+        current_app.logger.warning('客服邮件提醒发送失败：ticket_id=%s error_type=%s',
+                                   ticket.id, type(exc).__name__)
+
+
 @app.route('/admin/tickets/<int:ticket_id>/messages', methods=['POST'])
 def admin_add_ticket_message(ticket_id):
     username, password_hash = admin_configuration()
@@ -726,6 +758,7 @@ def admin_add_ticket_message(ticket_id):
         current_app.logger.exception('保存工单回复失败')
         return fail('工单回复失败，请稍后重试。', 500)
     else:
+        notify_support_reply(ticket)
         if is_ajax:
             return jsonify(
                 success=True,

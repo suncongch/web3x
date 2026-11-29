@@ -146,6 +146,17 @@ app.config['SECRET_KEY'] = 'your-secure-secret-key-here'
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///your_db_path/users.db'
 ```
 
+### 客服回复邮件提醒
+
+在部署目录的 `.env` 中填入 Gmail 发件地址和应用专用密码，然后重启 Web3X 服务使配置生效。
+
+```dotenv
+GMAIL_SMTP_USERNAME=your-account@gmail.com
+GMAIL_SMTP_APP_PASSWORD=your-app-password
+```
+
+服务通过 `smtp.gmail.com:465` 发信。管理员回复工单时，注册邮箱有效的用户会收到提醒。邮件只提示有新回复，用户登录网站后可查看正文。配置了 `PUBLIC_BASE_URL` 时，邮件会附上客服页面链接。
+
 ## 调试模式
 
 ### 启用调试模式
