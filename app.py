@@ -8,6 +8,7 @@ from werkzeug.utils import secure_filename
 import gzip
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -93,19 +94,16 @@ PURCHASE_PLANS = {
     'web 试用套件': {
         'allow_repeat': False,
         'activate_total_gb': 35,
-        'renew_total_gb': None,
         'extend_days': 30,
     },
     'Web 入门套件': {
         'allow_repeat': True,
         'activate_total_gb': 100,
-        'renew_total_gb': 100,
         'extend_days': 31,
     },
     'web 高级套件': {
         'allow_repeat': True,
         'activate_total_gb': 100,
-        'renew_total_gb': None,
         'extend_days': 92,
     },
 }
@@ -213,7 +211,6 @@ def apply_purchase_plan(user, product_name):
         user.username,
         user.email,
         activate_total_gb=plan['activate_total_gb'],
-        renew_total_gb=plan['renew_total_gb'],
         extend_days=plan['extend_days'],
         allowed_inbound_ids=allowed,
     )
@@ -1454,24 +1451,27 @@ def api_purchase():
             'message': '用户不存在，请重新登录'
         }), 401
 
-    plan = PURCHASE_PLANS[product_name]
-    if not plan['allow_repeat']:
-        exists = (Order.query.filter_by(user_id=user_id, product_name=product_name, status='completed')
-                  .first())
-        if exists is not None:
-            return jsonify({
-                'success': False,
-                'message': '该产品仅可购买一次'
-            }), 400
+    try:
+        price = float(price)
+        if not math.isfinite(price) or price < 0:
+            raise ValueError
+    except (ValueError, TypeError, OverflowError):
+        return jsonify(success=False, message='产品价格无效'), 400
 
+    plan = PURCHASE_PLANS[product_name]
     try:
         if not lock_active_user(user_id):
             return jsonify(success=False, message='用户不存在，请重新登录'), 401
+        if not plan['allow_repeat'] and Order.query.filter_by(
+            user_id=user_id, product_name=product_name, status='completed'
+        ).first() is not None:
+            db.session.rollback()
+            return jsonify(success=False, message='该产品仅可购买一次'), 400
         apply_purchase_plan(user, product_name)
         order = Order(
             user_id=user_id,
             product_name=product_name,
-            price=float(price),
+            price=price,
             status='completed'
         )
         db.session.add(order)
@@ -1488,11 +1488,6 @@ def api_purchase():
             'success': False,
             'message': '套餐开通失败，请稍后重试'
         }), 503
-    except (ValueError, TypeError):
-        return jsonify({
-            'success': False,
-            'message': '产品价格无效'
-        }), 400
     except SQLAlchemyError:
         db.session.rollback()
         app.logger.exception('购买订单保存失败')

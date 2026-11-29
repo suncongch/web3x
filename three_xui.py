@@ -247,40 +247,55 @@ class ThreeXUI:
             raise PanelRequestError('3x-ui 客户端流量信息无效')
         return result
 
-    def ensure_client_plan(self, username, email, *, activate_total_gb, renew_total_gb, extend_days,
+    def ensure_client_plan(self, username, email, *, activate_total_gb, extend_days,
                            allowed_inbound_ids=None):
         if type(activate_total_gb) is not int or activate_total_gb <= 0:
             raise ValueError('activate_total_gb 必须为正整数')
-        if renew_total_gb is not None and (type(renew_total_gb) is not int or renew_total_gb <= 0):
-            raise ValueError('renew_total_gb 必须为正整数或 None')
         if type(extend_days) is not int or extend_days <= 0:
             raise ValueError('extend_days 必须为正整数')
 
         self.login()
         target = self.find_client(username, email)
+        now_ms = int(time.time() * 1000)
+        duration_ms = extend_days * 24 * 60 * 60 * 1000
+        new_quota = activate_total_gb * 1024 ** 3
         if target is None:
-            expiry_time = int((time.time() + extend_days * 24 * 60 * 60) * 1000)
-            total_gb = activate_total_gb * 1024 ** 3
-            self.create_client(username, email, False, expiry_time=expiry_time, total_gb=total_gb,
+            self.create_client(username, email, False, expiry_time=now_ms + duration_ms, total_gb=new_quota,
                                allowed_inbound_ids=allowed_inbound_ids)
             return
+        if not self.client_inbound_ids(target):
+            raise PanelError('当前客户端没有可用入站，请联系管理员')
 
-        current_expiry = target.get('expiryTime')
-        now_ms = int(time.time() * 1000)
-        if type(current_expiry) is not int or current_expiry < 0:
-            current_expiry = 0
-        base_expiry = current_expiry if current_expiry > now_ms else now_ms
-        target['expiryTime'] = base_expiry + extend_days * 24 * 60 * 60 * 1000
-        if renew_total_gb is not None:
-            target['totalGB'] = renew_total_gb * 1024 ** 3
-        target['enable'] = True
+        expiry, quota = target.get('expiryTime'), target.get('totalGB')
+        if type(expiry) is not int or type(quota) is not int or quota < 0:
+            raise PanelRequestError('3x-ui 客户端套餐信息无效')
+        traffic = self.get_client_traffic(email)
+        used = traffic['up'] + traffic['down']
+        current_plan_active = (expiry == 0 or expiry > now_ms) and (quota == 0 or used < quota)
+        if current_plan_active:
+            renewal = {'expiryTime': expiry + duration_ms if expiry else 0,
+                       'totalGB': max(quota, new_quota) if quota else 0, 'enable': True}
+        else:
+            renewal = {'expiryTime': now_ms + duration_ms, 'totalGB': new_quota, 'enable': True}
 
-        inbound_ids = target.get('inboundIds')
-        if (not isinstance(inbound_ids, list) or not inbound_ids
-                or any(type(item) is not int or item <= 0 for item in inbound_ids)):
-            raise PanelRequestError('3x-ui 客户端入站信息无效')
+        encoded_email = quote(email, safe='')
+        reset_usage = not current_plan_active and used > 0
+        if reset_usage:
+            try:
+                self.request('/panel/api/clients/resetTraffic/' + encoded_email, {})
+            except PanelRequestError:
+                remaining_counters = self.get_client_traffic(email)
+                if remaining_counters['up'] or remaining_counters['down']:
+                    raise
 
-        self.request('/panel/api/clients/update', {
-            'client': target,
-            'inboundIds': inbound_ids,
-        })
+        try:
+            self.request('/panel/api/clients/update/' + encoded_email, renewal)
+        except PanelRequestError:
+            confirmed = self.find_client(username, email)
+            if confirmed is not None and all(confirmed.get(key) == value for key, value in renewal.items()):
+                return
+            if (reset_usage and confirmed is not None and confirmed.get('expiryTime') == expiry
+                    and confirmed.get('totalGB') == quota):
+                self.request('/panel/api/clients/updateTraffic/' + encoded_email,
+                             {'upload': traffic['up'], 'download': traffic['down']})
+            raise

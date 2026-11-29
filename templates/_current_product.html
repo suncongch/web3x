@@ -5,10 +5,13 @@
     <p style="margin-top: 8px; color: #4a5568;">购买价格：¥{{ '%g'|format(current_order.price) }}</p>
     {% if usage_info %}
     <p style="margin-top: 8px; color: #4a5568;">到期时间：{{ usage_info.expiry_date }}</p>
-    <p style="margin-top: 4px; color: #4a5568;">剩余流量：{{ usage_info.remaining_traffic }}</p>
+    <details style="margin-top: 8px; color: #4a5568;">
+        <summary>查看剩余流量</summary>
+        <p style="margin-top: 4px;">剩余流量：{{ usage_info.remaining_traffic }}</p>
+    </details>
     {% endif %}
     {% else %}
     <p style="margin-top: 12px; color: #4a5568;">您还没有购买产品。<a href="{{ url_for('purchase') }}">去购买</a></p>
     {% endif %}
-    <p style="margin-top: 8px; color: #718096;">购买其他产品后，当前产品将被替换。</p>
+    <p style="margin-top: 8px; color: #718096;">套餐未到期且流量未用完时，续购会延长有效期，流量总额度取当前与新套餐中的较大值。</p>
 </section>
