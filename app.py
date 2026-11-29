@@ -164,13 +164,16 @@ class AppSetting(db.Model):
     value = db.Column(db.Text, nullable=False)
 
 
-with app.app_context():
-    db.create_all()
-    if 'can_use_external_nodes' not in {
-            column['name'] for column in inspect(db.engine).get_columns('user')}:
-        with db.engine.begin() as connection:
-            connection.exec_driver_sql(
-                'ALTER TABLE user ADD COLUMN can_use_external_nodes BOOLEAN NOT NULL DEFAULT 0')
+with app.app_context(), db.engine.begin() as connection:
+    # Serialize schema checks across Gunicorn workers opening the same SQLite database.
+    connection.exec_driver_sql('BEGIN IMMEDIATE')
+    db.metadata.create_all(bind=connection)
+    user_columns = {column['name'] for column in inspect(connection).get_columns('user')}
+    if 'can_use_external_nodes' not in user_columns:
+        connection.exec_driver_sql(
+            'ALTER TABLE user ADD COLUMN can_use_external_nodes BOOLEAN NOT NULL DEFAULT 0')
+    if 'deleted_at' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN deleted_at DATETIME')
 
 
 def current_product(user_id):
