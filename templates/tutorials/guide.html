@@ -16,21 +16,19 @@
     .tutorial-guide nav li + li { margin-top: 0; }
     .tutorial-guide p + p, .tutorial-guide ol + p { margin-top: 10px; }
     .tutorial-guide .guide-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; margin-top: 16px; }
-    .tutorial-guide figure {
+    .guide-zoom {
         --guide-image-height: clamp(160px, 35vw, 240px);
         display: grid;
-        grid-template-rows: var(--guide-image-height) auto;
-        min-width: 0;
-    }
-    .guide-zoom {
-        place-self: center;
-        width: min(100%, var(--guide-image-width), calc(var(--guide-image-height) * var(--guide-image-ratio)));
+        place-items: center;
+        width: 100%;
+        height: var(--guide-image-height);
         padding: 0;
         border: 0;
         border-radius: 8px;
-        background: none;
+        background: #f1f5f9;
         cursor: zoom-in;
     }
+    .guide-zoom .guide-image { width: min(100%, calc(var(--guide-image-height) * var(--guide-image-ratio))); }
     .guide-image { display: block; position: relative; }
     .guide-image img { display: block; width: 100%; height: auto; border-radius: 8px; }
     .guide-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -55,9 +53,8 @@
 {% set image = annotations[file] %}
 {% set caption = tutorial_text('caption-' ~ file, caption, '图片说明 ' ~ screenshots.number) %}
 <figure>
-    <button type="button" class="guide-zoom" aria-haspopup="dialog" aria-label="查看大图：{{ caption }}"
-            style="--guide-image-width: {{ image.width }}px; --guide-image-ratio: {{ image.width / image.height }}">
-        <span class="guide-image">
+    <button type="button" class="guide-zoom" aria-haspopup="dialog" aria-label="查看大图：{{ caption }}">
+        <span class="guide-image" style="--guide-image-ratio: {{ image.width / image.height }}">
             <img src="{{ url_for('static', filename='tutorial/' ~ platform ~ '/' ~ file ~ '.webp') }}" alt="{{ caption }}"
                  width="{{ image.width }}" height="{{ image.height }}" loading="lazy">
             <svg class="guide-overlay" viewBox="0 0 {{ image.width }} {{ image.height }}" aria-hidden="true">
