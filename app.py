@@ -522,6 +522,7 @@ def admin_update_external_nodes(user_id):
     if not admin_authenticated(username, password_hash):
         return redirect(url_for('admin_login'))
     verify_admin_csrf()
+    is_ajax = request.accept_mimetypes.best == 'application/json'
     enabled = request.form.get('enabled')
     if enabled not in (None, 'true'):
         abort(400, '外部节点权限值无效')
@@ -532,8 +533,12 @@ def admin_update_external_nodes(user_id):
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('更新用户外部节点权限失败')
+        if is_ajax:
+            return jsonify(success=False, message='外部节点权限保存失败，请稍后重试。'), 500
         flash('外部节点权限保存失败，请稍后重试。', 'error')
     else:
+        if is_ajax:
+            return jsonify(success=True, enabled=user.can_use_external_nodes)
         flash('外部节点权限已更新。', 'success')
     return redirect(url_for('admin_users'))
 

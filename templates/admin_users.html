@@ -53,13 +53,14 @@
                 <tr>
                     <td>{{ user.id }}</td><td>{{ user.username }}</td><td>{{ user.email }}</td>
                     <td>
-                        <form method="post" action="{{ url_for('admin_update_external_nodes', user_id=user.id) }}">
+                        <form class="external-node-permission" method="post" action="{{ url_for('admin_update_external_nodes', user_id=user.id) }}">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <label>
                                 <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if user.can_use_external_nodes %}checked{% endif %}>
                                 允许使用
                             </label>
-                            <button type="submit">保存</button>
+                            <span role="status" data-save-status></span>
+                            <noscript><button type="submit">保存</button></noscript>
                         </form>
                     </td>
                     <td><a href="{{ url_for('admin_user_orders', user_id=user.id) }}">查看订单</a></td>
@@ -78,4 +79,41 @@
         {% if users.has_next %}<a href="{{ url_for('admin_users', page=users.next_num) }}">下一页</a>{% endif %}
     </nav>
 </section>
+<script>
+    for (const form of document.querySelectorAll('.external-node-permission')) {
+        const checkbox = form.elements.enabled;
+        const status = form.querySelector('[data-save-status]');
+
+        checkbox.addEventListener('change', async () => {
+            const previous = !checkbox.checked;
+            const body = new FormData(form);
+            checkbox.disabled = true;
+            status.textContent = '保存中…';
+            try {
+                const response = await fetch(form.action, {
+                    method: 'POST',
+                    headers: { Accept: 'application/json' },
+                    body,
+                });
+                if (response.redirected) {
+                    throw new Error('请重新登录管理员后台。');
+                }
+                if (!response.headers.get('Content-Type')?.includes('application/json')) {
+                    throw new Error('保存失败，请刷新页面后重试。');
+                }
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || '保存失败，请重试。');
+                }
+                checkbox.checked = result.enabled;
+                status.textContent = '已保存';
+            } catch (error) {
+                checkbox.checked = previous;
+                status.textContent = error.message || '未能确认保存结果，请刷新页面核对。';
+            } finally {
+                checkbox.disabled = false;
+            }
+        });
+    }
+</script>
 {% endblock %}
