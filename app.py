@@ -682,9 +682,14 @@ def admin_update_ticket(ticket_id):
 def notify_support_reply(ticket):
     sender = os.environ.get('GMAIL_SMTP_USERNAME', '').strip()
     password = ''.join(os.environ.get('GMAIL_SMTP_APP_PASSWORD', '').split())
+    if not sender or not password:
+        return False
     user = ticket.user
-    if not sender or not password or user is None or user.deleted_at is not None or '@' not in user.email:
-        return
+    if user is None or user.deleted_at is not None:
+        return False
+    recipient = os.environ.get('GMAIL_SMTP_RECIPIENT', '').strip() or user.email
+    if '@' not in recipient:
+        return False
 
     body = '你收到了一条新的 Web3X 客服回复。请登录网站，在「客服」页面查看消息。'
     try:
@@ -695,15 +700,17 @@ def notify_support_reply(ticket):
     try:
         email = EmailMessage()
         email['From'] = Address(display_name='Web3X 客服', addr_spec=sender)
-        email['To'] = Address(addr_spec=user.email)
+        email['To'] = Address(addr_spec=recipient)
         email['Subject'] = 'Web3X 有新的客服回复'
         email.set_content(body)
         with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=5, context=ssl.create_default_context()) as smtp:
             smtp.login(sender, password)
             smtp.send_message(email)
+        return True
     except (OSError, ValueError, MessageError) as exc:
         current_app.logger.warning('客服邮件提醒发送失败：ticket_id=%s error_type=%s',
                                    ticket.id, type(exc).__name__)
+        return False
 
 
 @app.route('/admin/tickets/<int:ticket_id>/messages', methods=['POST'])

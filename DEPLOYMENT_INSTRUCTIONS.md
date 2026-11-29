@@ -153,6 +153,8 @@ app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///your_db_path/users.db'
 ```dotenv
 GMAIL_SMTP_USERNAME=your-account@gmail.com
 GMAIL_SMTP_APP_PASSWORD=your-app-password
+# 可选。设置后，所有客服回复提醒发送至此地址。
+GMAIL_SMTP_RECIPIENT=
 ```
 
 服务通过 `smtp.gmail.com:465` 发信。管理员回复工单时，注册邮箱有效的用户会收到提醒。邮件只提示有新回复，用户登录网站后可查看正文。配置了 `PUBLIC_BASE_URL` 时，邮件会附上客服页面链接。
