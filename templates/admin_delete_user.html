@@ -1,0 +1,16 @@
+{% extends "admin_base.html" %}
+{% block title %}删除用户{% endblock %}
+
+{% block content %}
+<section class="card">
+    <a href="{{ url_for('admin_users') }}">← 返回用户管理</a>
+    <h1>删除用户</h1>
+    <p>确认删除 <strong>{{ user.username }}</strong>（{{ user.email }}）？</p>
+    <p>删除后，该账号无法登录，订阅链接失效，3x-ui 客户端也会移除。历史订单和客服工单将保留。</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="{{ url_for('admin_delete_user', user_id=user.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" style="background: #9b2c2c;">确认删除用户</button>
+    </form>
+</section>
+{% endblock %}

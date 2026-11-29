@@ -47,7 +47,7 @@
     <p><a href="{{ url_for('admin_inbounds') }}">设置默认入站</a></p>
     <div class="table-wrap">
         <table>
-            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>订单</th><th>入站</th></tr></thead>
+            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
             <tbody>
                 {% for user in users.items %}
                 <tr>
@@ -64,9 +64,10 @@
                     </td>
                     <td><a href="{{ url_for('admin_user_orders', user_id=user.id) }}">查看订单</a></td>
                     <td><a href="{{ url_for('admin_inbounds', user_id=user.id) }}">编辑入站</a></td>
+                    <td><a href="{{ url_for('admin_delete_user', user_id=user.id) }}" style="color: #9b2c2c;">删除用户</a></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="6">当前页面没有用户。</td></tr>
+                <tr><td colspan="7">当前页面没有用户。</td></tr>
                 {% endfor %}
             </tbody>
         </table>

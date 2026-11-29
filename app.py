@@ -55,6 +55,7 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     password = db.Column(db.String(200), nullable=False)
     can_use_external_nodes = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    deleted_at = db.Column(db.DateTime, nullable=True)
 
     def set_password(self, password):
         self.password = generate_password_hash(password)
@@ -280,7 +281,7 @@ def render_admin_users(filter_pattern=None, filter_error=None):
     setting = db.session.get(AppSetting, 'node_include_pattern')
     if filter_pattern is None:
         filter_pattern = setting.value if setting is not None else INCLUDE_PATTERN.pattern
-    users = (User.query.with_entities(User.id, User.username, User.email,
+    users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
                                       User.can_use_external_nodes)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
@@ -363,6 +364,16 @@ def start_subscription_timing():
         g.subscription_request_started = time.perf_counter()
 
 
+@app.before_request
+def clear_deleted_user_session():
+    user_id = session.get('user_id')
+    if user_id is not None:
+        user = db.session.get(User, user_id)
+        if user is None or user.deleted_at is not None:
+            session.pop('user_id', None)
+            session.pop('username', None)
+
+
 @app.after_request
 def protect_admin_responses(response):
     if request.path == '/admin' or request.path.startswith('/admin/'):
@@ -421,12 +432,14 @@ def admin_inbounds(user_id):
     if request.method == 'POST':
         verify_admin_csrf()
 
-    user = db.get_or_404(User, user_id) if user_id is not None else None
+    user = User.query.filter_by(id=user_id, deleted_at=None).first_or_404() if user_id is not None else None
     defaults = configured_inbounds(DEFAULT_INBOUNDS_KEY)
     key = f'user_inbounds_{user.id}' if user else DEFAULT_INBOUNDS_KEY
     inbounds, selected, client = [], set(), None
     error, status = None, 200
     try:
+        if user and request.method == 'POST' and not lock_active_user(user.id):
+            abort(404)
         panel = ThreeXUI()
         panel.login()
         inbounds = panel.list_inbounds()
@@ -509,7 +522,7 @@ def admin_update_external_nodes(user_id):
     enabled = request.form.get('enabled')
     if enabled not in (None, 'true'):
         abort(400, '外部节点权限值无效')
-    user = User.query.filter_by(id=user_id).first_or_404()
+    user = User.query.filter_by(id=user_id, deleted_at=None).first_or_404()
     user.can_use_external_nodes = enabled == 'true'
     try:
         db.session.commit()
@@ -520,6 +533,53 @@ def admin_update_external_nodes(user_id):
     else:
         flash('外部节点权限已更新。', 'success')
     return redirect(url_for('admin_users'))
+
+
+def lock_active_user(user_id):
+    # Keep purchase and panel access changes serialized with account deletion.
+    return User.query.filter_by(id=user_id, deleted_at=None).update(
+        {'deleted_at': None}, synchronize_session=False) == 1
+
+
+@app.route('/admin/users/<int:user_id>/delete', methods=['GET', 'POST'])
+def admin_delete_user(user_id):
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    user = User.query.filter_by(id=user_id, deleted_at=None).first_or_404()
+    if request.method == 'POST':
+        verify_admin_csrf()
+        try:
+            if not lock_active_user(user_id):
+                abort(404)
+            panel = ThreeXUI()
+            panel.login()
+            if panel.find_client(user.username, user.email) is not None:
+                try:
+                    panel.delete_client(user.email)
+                except PanelError:
+                    current_app.logger.warning('3x-ui 删除请求失败，正在核实结果：user_id=%s', user_id)
+                if panel.find_client(user.username, user.email) is not None:
+                    raise PanelError('3x-ui 客户端仍存在')
+            user.deleted_at = datetime.utcnow()
+            user.password = ''
+            user.can_use_external_nodes = False
+            SubscriptionToken.query.filter_by(user_id=user_id).delete()
+            AppSetting.query.filter_by(key=f'user_inbounds_{user_id}').delete()
+            db.session.commit()
+        except PanelError:
+            db.session.rollback()
+            current_app.logger.exception('删除用户时无法确认 3x-ui 客户端已移除：user_id=%s', user_id)
+            return render_template('admin_delete_user.html', user=user, csrf_token=admin_csrf_token(),
+                                   error='无法确认 3x-ui 客户端已移除，请稍后重试。'), 502
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception('删除用户失败：user_id=%s', user_id)
+            return render_template('admin_delete_user.html', user=user, csrf_token=admin_csrf_token(),
+                                   error='保存删除状态失败，请重试。'), 500
+        flash(f'已删除用户 {user.username}。', 'success')
+        return redirect(url_for('admin_users'))
+    return render_template('admin_delete_user.html', user=user, csrf_token=admin_csrf_token())
 
 
 @app.route('/admin/users/<int:user_id>/orders')
@@ -878,7 +938,7 @@ def subscription_content(kind, token):
         return Response('未知订阅类型', status=404)
     entry = SubscriptionToken.query.filter_by(token=token).first()
     user = db.session.get(User, entry.user_id) if entry else None
-    if user is None:
+    if user is None or user.deleted_at is not None:
         return Response('订阅链接无效', status=404, headers={'Cache-Control': 'no-store'})
     try:
         filename = quote(clash_attachment_filename(), safe='') if kind == 'clash' else ''
@@ -1245,6 +1305,8 @@ def api_purchase():
             }), 400
 
     try:
+        if not lock_active_user(user_id):
+            return jsonify(success=False, message='用户不存在，请重新登录'), 401
         apply_purchase_plan(user, product_name)
         order = Order(
             user_id=user_id,
