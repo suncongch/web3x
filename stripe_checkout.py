@@ -14,6 +14,7 @@ def create_checkout(secret_key, *, reference, name, amount, success_url, cancel_
     return client.v1.checkout.sessions.create(
         {
             'mode': 'payment',
+            'payment_method_options': {'wechat_pay': {'client': 'web'}},
             'client_reference_id': reference,
             'success_url': success_url,
             'cancel_url': cancel_url,
