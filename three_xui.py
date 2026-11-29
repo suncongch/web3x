@@ -103,19 +103,65 @@ class ThreeXUI:
             raise PanelRequestError('3x-ui 面板未返回有效的 CSRF 令牌')
         self.csrf = token
 
-    def create_client(self, username, email, generated_email=False, *, expiry_time=None, total_gb=None):
-        self.login()
+    def list_inbounds(self):
         inbounds = self.request('/panel/api/inbounds/list')
         if not isinstance(inbounds, list) or any(
             not isinstance(inbound, dict)
             or type(inbound.get('id')) is not int or inbound['id'] <= 0
             or not isinstance(inbound.get('enable'), bool)
             for inbound in inbounds
-        ):
+        ) or len({inbound['id'] for inbound in inbounds}) != len(inbounds):
             raise PanelRequestError('3x-ui 入站列表格式无效')
-        inbound_ids = [inbound['id'] for inbound in inbounds if inbound['enable']]
-        if not inbound_ids or len(inbound_ids) != len(set(inbound_ids)):
-            raise PanelError('3x-ui 没有可用入站，或入站列表包含重复 ID')
+        return inbounds
+
+    def find_client(self, username, email):
+        clients = self.request('/panel/api/clients/list')
+        if not isinstance(clients, list) or any(
+            not isinstance(client, dict) or not isinstance(client.get('email'), str)
+            for client in clients
+        ):
+            raise PanelRequestError('3x-ui 客户端列表格式无效')
+        matches = [client for client in clients if client['email'].casefold() == email.casefold()]
+        if not matches:
+            return None
+        if len(matches) != 1 or matches[0]['email'] != email or matches[0].get('comment') != username:
+            raise PanelError('3x-ui 客户端与网站用户不匹配')
+        self.client_inbound_ids(matches[0])
+        return matches[0]
+
+    @staticmethod
+    def client_inbound_ids(client):
+        inbound_ids = client.get('inboundIds')
+        if not isinstance(inbound_ids, list) or any(type(item) is not int or item <= 0 for item in inbound_ids):
+            raise PanelRequestError('3x-ui 客户端入站信息无效')
+        return set(inbound_ids)
+
+    def set_client_inbounds(self, username, email, selected):
+        client = self.find_client(username, email)
+        if client is None:
+            raise PanelError('3x-ui 客户端已不存在')
+        current = self.client_inbound_ids(client)
+        if current == selected:
+            return
+        path = '/panel/api/clients/' + quote(email, safe='')
+        try:
+            if selected - current:
+                self.request(path + '/attach', {'inboundIds': sorted(selected - current)})
+            if current - selected:
+                self.request(path + '/detach', {'inboundIds': sorted(current - selected)})
+        except PanelRequestError:
+            logger.exception('3x-ui 入站变更请求失败，正在核实结果')
+        updated = self.find_client(username, email)
+        if updated is None or self.client_inbound_ids(updated) != selected:
+            raise PanelError('面板未完成全部入站变更，请核对当前入站后重试')
+
+    def create_client(self, username, email, generated_email=False, *, expiry_time=None, total_gb=None,
+                      allowed_inbound_ids=None):
+        self.login()
+        inbound_ids = [inbound['id'] for inbound in self.list_inbounds()
+                       if inbound['enable'] and (allowed_inbound_ids is None or inbound['id'] in allowed_inbound_ids)]
+        if not inbound_ids:
+            raise PanelError('没有可用于开通的已启用入站')
         clients = self.request('/panel/api/clients/list')
         if not isinstance(clients, list) or any(
             not isinstance(client, dict) or not isinstance(client.get('comment'), str)
@@ -201,7 +247,8 @@ class ThreeXUI:
             raise PanelRequestError('3x-ui 客户端流量信息无效')
         return result
 
-    def ensure_client_plan(self, username, email, *, activate_total_gb, renew_total_gb, extend_days):
+    def ensure_client_plan(self, username, email, *, activate_total_gb, renew_total_gb, extend_days,
+                           allowed_inbound_ids=None):
         if type(activate_total_gb) is not int or activate_total_gb <= 0:
             raise ValueError('activate_total_gb 必须为正整数')
         if renew_total_gb is not None and (type(renew_total_gb) is not int or renew_total_gb <= 0):
@@ -210,22 +257,12 @@ class ThreeXUI:
             raise ValueError('extend_days 必须为正整数')
 
         self.login()
-        clients = self.request('/panel/api/clients/list')
-        if not isinstance(clients, list):
-            raise PanelRequestError('3x-ui 客户端列表格式无效')
-
-        target = None
-        for client in clients:
-            if not isinstance(client, dict) or not isinstance(client.get('email'), str):
-                raise PanelRequestError('3x-ui 客户端列表格式无效')
-            if client['email'].casefold() == email.casefold():
-                target = client
-                break
-
+        target = self.find_client(username, email)
         if target is None:
             expiry_time = int((time.time() + extend_days * 24 * 60 * 60) * 1000)
             total_gb = activate_total_gb * 1024 ** 3
-            self.create_client(username, email, False, expiry_time=expiry_time, total_gb=total_gb)
+            self.create_client(username, email, False, expiry_time=expiry_time, total_gb=total_gb,
+                               allowed_inbound_ids=allowed_inbound_ids)
             return
 
         current_expiry = target.get('expiryTime')

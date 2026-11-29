@@ -44,9 +44,10 @@
 <section class="card">
     <h1>用户管理</h1>
     <p>共 {{ users.total }} 位用户。点击“查看订单”查看该用户的订单，或前往 <a href="{{ url_for('admin_tickets') }}">工单管理</a> 处理客服工单。</p>
+    <p><a href="{{ url_for('admin_inbounds') }}">设置默认入站</a></p>
     <div class="table-wrap">
         <table>
-            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>订单</th></tr></thead>
+            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>订单</th><th>入站</th></tr></thead>
             <tbody>
                 {% for user in users.items %}
                 <tr>
@@ -62,9 +63,10 @@
                         </form>
                     </td>
                     <td><a href="{{ url_for('admin_user_orders', user_id=user.id) }}">查看订单</a></td>
+                    <td><a href="{{ url_for('admin_inbounds', user_id=user.id) }}">编辑入站</a></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="5">当前页面没有用户。</td></tr>
+                <tr><td colspan="6">当前页面没有用户。</td></tr>
                 {% endfor %}
             </tbody>
         </table>

@@ -1,0 +1,62 @@
+{% extends "admin_base.html" %}
+
+{% block title %}{{ '编辑用户入站' if user else '默认入站' }}{% endblock %}
+
+{% block header_actions %}
+<form method="post" action="{{ url_for('admin_logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">退出登录</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<style>
+    .inbound-options { display: grid; gap: 8px; padding: 12px; border: 1px solid #cbd5e0; border-radius: 8px; }
+    .inbound-options label { display: flex; align-items: center; gap: 8px; margin: 0; }
+    .inbound-options input[type=checkbox] { width: auto; }
+    .inbound-meta { color: #4a5568; font-size: .875rem; }
+    .inbound-save { margin-top: 16px; }
+</style>
+<section class="card">
+    <a href="{{ url_for('admin_users') }}">← 返回用户管理</a>
+    {% if user %}
+    <h1>编辑 {{ user.username }} 的入站</h1>
+    {% if client %}
+    <p>勾选的入站保存后会同步到 3x-ui。用户可刷新订阅获取更新。</p>
+    {% else %}
+    <p>用户首次购买开通时，将使用这里选定的入站。</p>
+    {% endif %}
+    <p><a href="{{ url_for('admin_inbounds') }}">查看全站默认入站</a></p>
+    {% else %}
+    <h1>默认入站</h1>
+    <p>用户首次购买时自动获得勾选的入站。其他入站可通过用户列表中的「编辑入站」单独开放。</p>
+    {% if default_ids is none %}
+    <p>尚未保存默认入站，当前首次开通会使用面板中所有已启用的入站。</p>
+    {% endif %}
+    {% endif %}
+    {% for message in get_flashed_messages(category_filter=['success']) %}
+    <p role="status">{{ message }}</p>
+    {% endfor %}
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% if inbounds %}
+    <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <fieldset class="inbound-options">
+            <legend>可用入站</legend>
+            {% for inbound in inbounds %}
+            <label>
+                <input type="checkbox" name="inbound_id" value="{{ inbound.id }}"
+                       {% if inbound.id in selected %}checked{% endif %}
+                       {% if not inbound.enable and (not client or inbound.id not in selected) %}disabled{% endif %}>
+                <span>{{ inbound.remark or ('入站 #' ~ inbound.id) }}</span>
+                <span class="inbound-meta">#{{ inbound.id }}{% if inbound.protocol %} · {{ inbound.protocol }}{% endif %}{% if not inbound.enable %} · 已停用{% endif %}{% if user and default_ids is not none and inbound.id in default_ids %} · 默认{% endif %}</span>
+            </label>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="inbound-save">保存入站设置</button>
+    </form>
+    {% elif not error %}
+    <p>面板中暂无入站。</p>
+    {% endif %}
+</section>
+{% endblock %}

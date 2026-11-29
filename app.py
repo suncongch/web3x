@@ -177,15 +177,36 @@ def current_product(user_id):
             .order_by(Order.id.desc()).first())
 
 
+DEFAULT_INBOUNDS_KEY = 'default_inbounds'
+
+
+def configured_inbounds(key):
+    setting = db.session.get(AppSetting, key)
+    return set(json.loads(setting.value)) if setting else None
+
+
+def store_inbounds(key, ids):
+    setting = db.session.get(AppSetting, key)
+    value = json.dumps(sorted(ids))
+    if setting is None:
+        db.session.add(AppSetting(key=key, value=value))
+    else:
+        setting.value = value
+
+
 def apply_purchase_plan(user, product_name):
     plan = PURCHASE_PLANS[product_name]
     panel = ThreeXUI()
+    allowed = configured_inbounds(f'user_inbounds_{user.id}')
+    if allowed is None:
+        allowed = configured_inbounds(DEFAULT_INBOUNDS_KEY)
     panel.ensure_client_plan(
         user.username,
         user.email,
         activate_total_gb=plan['activate_total_gb'],
         renew_total_gb=plan['renew_total_gb'],
         extend_days=plan['extend_days'],
+        allowed_inbound_ids=allowed,
     )
 
 
@@ -389,6 +410,63 @@ def admin_users():
     if not admin_authenticated(username, password_hash):
         return redirect(url_for('admin_login'))
     return render_admin_users()
+
+
+@app.route('/admin/inbounds', defaults={'user_id': None}, methods=['GET', 'POST'])
+@app.route('/admin/users/<int:user_id>/inbounds', methods=['GET', 'POST'])
+def admin_inbounds(user_id):
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    if request.method == 'POST':
+        verify_admin_csrf()
+
+    user = db.get_or_404(User, user_id) if user_id is not None else None
+    defaults = configured_inbounds(DEFAULT_INBOUNDS_KEY)
+    key = f'user_inbounds_{user.id}' if user else DEFAULT_INBOUNDS_KEY
+    inbounds, selected, client = [], set(), None
+    error, status = None, 200
+    try:
+        panel = ThreeXUI()
+        panel.login()
+        inbounds = panel.list_inbounds()
+        enabled = {item['id'] for item in inbounds if item['enable']}
+        default_ids = enabled if defaults is None else defaults
+        if user:
+            client = panel.find_client(user.username, user.email)
+        if client is not None:
+            selected = panel.client_inbound_ids(client)
+        elif user:
+            saved = configured_inbounds(key)
+            selected = default_ids if saved is None else saved
+        else:
+            selected = default_ids
+        if request.method == 'POST':
+            submitted = request.form.getlist('inbound_id')
+            allowed = enabled | (selected & {item['id'] for item in inbounds} if client is not None else set())
+            if any(value not in {str(inbound_id) for inbound_id in allowed} for value in submitted):
+                error, status = '选项已变更，请重新选择可用入站。', 400
+            elif not submitted and client is None:
+                error, status = '请至少选择一个已启用的入站。', 400
+            else:
+                requested = {int(value) for value in submitted}
+                if user and client is not None:
+                    panel.set_client_inbounds(user.username, user.email, requested)
+                store_inbounds(key, requested)
+                db.session.commit()
+                flash('入站设置已保存。', 'success')
+                return redirect(url_for('admin_inbounds', user_id=user_id))
+    except PanelError as exc:
+        current_app.logger.warning('入站管理失败：%s', exc)
+        error, status = f'{exc}。请刷新后核对面板中的当前设置。', 502
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存入站设置失败')
+        error, status = '保存失败，请刷新后核对当前设置。', 500
+
+    return render_template('admin_inbounds.html', user=user, inbounds=inbounds, selected=selected,
+                           default_ids=defaults, client=client, error=error,
+                           csrf_token=admin_csrf_token()), status
 
 
 @app.route('/admin/node-filter', methods=['POST'])
