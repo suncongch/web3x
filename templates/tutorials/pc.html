@@ -5,11 +5,17 @@
     <p>{% call editable_text('intro-p-2', '段落') %}在 Windows 上导入 FlClash 订阅、选择节点并启动系统代理。{% endcall %}</p>
     <nav aria-label="教程目录">
         <ul>
+            <li><a href="#install">下载并安装 FlClash</a></li>
             <li><a href="#subscription">导入订阅</a></li>
             <li><a href="#nodes">测速和选择节点</a></li>
             <li><a href="#connect">启动并测试连接</a></li>
         </ul>
     </nav>
+
+    <section id="install">
+        <h2>{% call editable_text('install-h2-1', '章节标题') %}0. 下载并安装 FlClash{% endcall %}</h2>
+        <p>{% call editable_text('install-p-2', '操作步骤') %}打开 <a href="{{ url_for('software_downloads') }}">软件下载页</a>，在「PC（Windows）」分组下载 FlClash 安装包（EXE）。下载后双击安装包，按提示完成安装，再继续导入订阅。{% endcall %}</p>
+    </section>
 
     <section id="subscription">
         <h2>{% call editable_text('subscription-h2-1', '章节标题') %}1. 导入订阅{% endcall %}</h2>
