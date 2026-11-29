@@ -1289,9 +1289,9 @@ TUTORIAL_TITLES = {
 
 
 def render_platform_tutorial(platform, edits, fields=None):
-    annotations_path = Path(app.root_path) / 'data' / f'{platform}_tutorial_annotations.json'
-    with annotations_path.open(encoding='utf-8') as source:
-        annotations = json.load(source)
+    sizes_path = Path(app.root_path) / 'data' / 'tutorial_image_sizes.json'
+    with sizes_path.open(encoding='utf-8') as source:
+        image_sizes = json.load(source)[platform]
 
     def tutorial_text(key, default, label=None):
         if fields is not None and label is not None:
@@ -1299,7 +1299,7 @@ def render_platform_tutorial(platform, edits, fields=None):
         return edits.get(key, default)
 
     return render_template(f'tutorials/{platform}.html', username=session.get('username'),
-                           annotations=annotations, platform=platform, guide_title=TUTORIAL_TITLES[platform],
+                           image_sizes=image_sizes, platform=platform, guide_title=TUTORIAL_TITLES[platform],
                            tutorial_text=tutorial_text)
 
 
@@ -1340,7 +1340,7 @@ def admin_tutorials(platform):
             edits = submitted
         else:
             changes = {field: value for field, value in submitted.items()
-                       if (value or field.startswith('label-')) and value != fields[field][1]}
+                       if value and value != fields[field][1]}
             packed = json.dumps(changes, ensure_ascii=False)
             try:
                 if setting is None:

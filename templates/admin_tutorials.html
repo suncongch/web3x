@@ -25,7 +25,7 @@
         <a href="{{ url_for('admin_tutorials', platform=key) }}"{% if key == platform %} aria-current="page"{% endif %}>{{ name }}</a>
         {% endfor %}
     </nav>
-    <p>保存后立即更新教程。标题、段落、步骤和图片说明清空后会恢复原文，图片上的提示文字清空后会隐藏。</p>
+    <p>保存后立即更新教程。标题、段落、步骤和图片说明清空后会恢复原文。</p>
     {% if error %}
     <p class="error" role="alert">{{ error }}</p>
     {% elif request.args.get('saved') == '1' %}
