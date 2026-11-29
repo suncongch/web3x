@@ -290,3 +290,21 @@ pip install -r requirements.txt
 
 **最后更新**: 2024 年
 **文档版本**: 1.0
+
+## 支付宝沙盒
+
+在支付宝开放平台的沙盒应用中配置 RSA2 普通公钥模式，获取沙盒应用 App ID、沙盒卖家 PID 和支付宝公钥。将应用私钥与支付宝公钥保存为两个 PEM 文件，并将私钥文件权限设为 `0600`。应用进程需要有权读取两个文件。
+
+在服务器的 `.env` 中配置：
+
+```dotenv
+ALIPAY_MODE=sandbox
+ALIPAY_APP_ID=沙盒应用AppID
+ALIPAY_SELLER_ID=沙盒卖家PID
+ALIPAY_PRIVATE_KEY_FILE=/绝对路径/app-private.pem
+ALIPAY_PUBLIC_KEY_FILE=/绝对路径/alipay-public.pem
+```
+
+`PUBLIC_BASE_URL` 需是支付宝可访问的 HTTPS 站点。付款时会随订单提交异步通知地址 `/api/alipay/notify`。安装更新后的依赖并重启应用，购买页即显示「支付宝沙盒付款」。手机发起手机网站支付，电脑使用当面付预下单展示二维码。使用沙盒买家账号和沙盒支付宝客户端验证，沙盒测试成功时页面会显示测试结果。
+
+正式启用前，在支付宝开放平台签约「手机网站支付」以及获准用于本站的扫码支付产品，配置正式 App ID、卖家 PID 和对应的 RSA2 密钥，再设置 `ALIPAY_MODE=live`。

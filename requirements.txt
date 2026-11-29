@@ -6,3 +6,4 @@ python-dotenv==1.0.1
 PyYAML==6.0.3
 stripe==14.1.0
 qrcode==8.2
+cryptography>=44,<48

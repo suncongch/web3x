@@ -115,6 +115,7 @@
     .payment-dialog::backdrop { background: rgb(15 23 42 / 65%); }
     .payment-qr { display: block; width: min(260px, 100%); height: auto; margin: 12px auto; }
     .payment-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+    .payment-actions [hidden] { display: none; }
     .payment-close { padding: 8px 16px; margin-top: 16px; cursor: pointer; }
 
     .success-content {
@@ -210,6 +211,9 @@
 {% if stripe_test_mode %}
 <p>Stripe 测试模式，付款仅用于测试，不会实际扣款。</p>
 {% endif %}
+{% if alipay_mode == 'sandbox' %}
+<p>支付宝沙盒测试不会实际扣款或开通套餐。</p>
+{% endif %}
 <p>当前套餐未到期时，新套餐的天数加到当前到期日，套餐到期后，按新套餐重新开始。</p>
 <p></p>
 <p></p>
@@ -233,7 +237,10 @@
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
                 <div class="product-price">¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }} 每月</div>
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">立即购买</button>
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">{% if alipay_mode %}Stripe 付款{% else %}立即购买{% endif %}</button>
+                {% if alipay_mode %}
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件" data-provider="alipay">支付宝{{ '沙盒' if alipay_mode == 'sandbox' else '' }}付款</button>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -245,7 +252,10 @@
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
                 <div class="product-price">¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }} 每季度</div>
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">立即购买</button>
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">{% if alipay_mode %}Stripe 付款{% else %}立即购买{% endif %}</button>
+                {% if alipay_mode %}
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件" data-provider="alipay">支付宝{{ '沙盒' if alipay_mode == 'sandbox' else '' }}付款</button>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -255,10 +265,10 @@
 
 <dialog class="payment-dialog" id="payment-dialog" aria-labelledby="payment-title">
     <div class="success-content">
-        <h2 class="success-title" id="payment-title">Stripe 付款</h2>
+        <h2 class="success-title" id="payment-title">订单付款</h2>
         <p class="success-message" id="payment-message" role="status" aria-live="polite"></p>
         <div id="checkout-details" hidden>
-            <img class="payment-qr" id="payment-qr" alt="Stripe 结账二维码">
+            <img class="payment-qr" id="payment-qr" alt="订单付款二维码">
             <div class="payment-actions">
                 <a class="success-button" id="checkout-link" target="_blank" rel="noopener noreferrer">打开 Stripe 付款</a>
             </div>
@@ -278,6 +288,7 @@
     const checkoutDetails = document.getElementById('checkout-details');
     const complete = document.getElementById('payment-complete');
     let activePayment = null;
+    let activeProvider = 'stripe';
     let timer;
     let displayVersion = 0;
 
@@ -300,6 +311,10 @@
             if (!dialog.open || version !== displayVersion) return;
             if (!response.ok) throw new Error(data.message || '无法读取付款状态。');
             switch (data.status) {
+                case 'test_completed':
+                    checkoutDetails.hidden = true;
+                    message.textContent = '支付宝沙盒测试付款成功。';
+                    break;
                 case 'completed':
                     checkoutDetails.hidden = true;
                     complete.hidden = false;
@@ -321,7 +336,11 @@
                     break;
                 default:
                     repeat = true;
-                    message.textContent = checkoutDetails.hidden ? '正在等待 Stripe 确认付款…' : '请用手机相机扫描链接二维码，或直接打开 Stripe 付款页面，再选择可用的支付方式。';
+                    if (activeProvider === 'alipay') {
+                        message.textContent = checkoutDetails.hidden ? '正在等待支付宝确认付款…' : '请打开支付宝扫一扫，扫描订单付款码。';
+                    } else {
+                        message.textContent = checkoutDetails.hidden ? '正在等待 Stripe 确认付款…' : '请用手机相机扫描链接二维码，或直接打开 Stripe 付款页面，再选择可用的支付方式。';
+                    }
             }
         } catch (error) {
             if (!dialog.open || version !== displayVersion) return;
@@ -335,19 +354,44 @@
 
     document.querySelectorAll('[data-purchase-plan]').forEach(button => {
         button.addEventListener('click', async () => {
-            const version = showPaymentDialog('正在生成付款二维码…');
+            const alipay = button.dataset.provider === 'alipay';
+            const mobile = navigator.userAgentData?.mobile === true
+                || /Android|iPhone|iPad|iPod|Windows Phone/i.test(navigator.userAgent)
+                || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+            const version = showPaymentDialog('正在创建付款订单…');
+            activeProvider = alipay ? 'alipay' : 'stripe';
             button.disabled = true;
             try {
-                const response = await fetch({{ url_for('api_purchase')|tojson }}, {
+                const endpoint = alipay ? {{ url_for('api_purchase_alipay')|tojson }} : {{ url_for('api_purchase')|tojson }};
+                const response = await fetch(endpoint, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', 'X-CSRF-Token': {{ purchase_csrf|tojson }}},
-                    body: JSON.stringify({product_name: button.dataset.purchasePlan}),
+                    body: JSON.stringify({product_name: button.dataset.purchasePlan, mobile}),
                 });
                 const data = await response.json();
                 if (!dialog.open || version !== displayVersion) return;
                 if (!response.ok) throw new Error(data.message || '生成付款二维码失败。');
+                if (alipay && mobile) {
+                    const form = document.createElement('form');
+                    form.method = 'post';
+                    form.action = data.action;
+                    form.acceptCharset = 'UTF-8';
+                    for (const [name, value] of Object.entries(data.fields)) {
+                        const input = document.createElement('input');
+                        input.type = 'hidden';
+                        input.name = name;
+                        input.value = value;
+                        form.appendChild(input);
+                    }
+                    document.body.appendChild(form);
+                    message.textContent = '正在打开支付宝…';
+                    form.submit();
+                    return;
+                }
                 document.getElementById('payment-qr').src = data.qr;
-                document.getElementById('checkout-link').href = data.checkout_url;
+                const checkoutLink = document.getElementById('checkout-link');
+                checkoutLink.hidden = alipay;
+                if (!alipay) checkoutLink.href = data.checkout_url;
                 checkoutDetails.hidden = false;
                 activePayment = data.payment_id;
                 await checkPayment(activePayment, version);
@@ -366,7 +410,9 @@
         activePayment = null;
         displayVersion++;
     });
-    const returnedPayment = new URLSearchParams(location.search).get('payment');
+    const returnParams = new URLSearchParams(location.search);
+    const returnedPayment = returnParams.get('payment');
+    activeProvider = returnParams.get('provider') === 'alipay' ? 'alipay' : 'stripe';
     if (returnedPayment && /^[0-9a-f]{32}$/.test(returnedPayment)) {
         const version = showPaymentDialog('正在查询付款状态…');
         activePayment = returnedPayment;

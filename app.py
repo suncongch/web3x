@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import time
 from datetime import datetime
+from decimal import Decimal
 from email.errors import MessageError
 from email.headerregistry import Address
 from email.message import EmailMessage
@@ -31,8 +32,10 @@ from subscription import (SubscriptionError, build_subscription, cached_rule_con
                           extra_urls, panel_subscription_base, public_url)
 from urllib.parse import quote
 
+import requests
 import stripe
-from stripe_checkout import checkout_qr, checkout_url, create_checkout
+from alipay_checkout import PAYMENT_TTL, alipay_settings, payment_fields, precreate_qr, valid_notification
+from stripe_checkout import checkout_qr, checkout_url, create_checkout, payment_qr
 
 env_path = Path(__file__).resolve().parent / '.env'
 load_dotenv(env_path)
@@ -85,6 +88,19 @@ class StripePayment(db.Model):
     order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True)
     checkout_session_id = db.Column(db.String(255), unique=True)
     checkout_url = db.Column(db.Text)
+    expires_at = db.Column(db.Integer, nullable=False)
+    order = db.relationship('Order')
+
+
+class AlipayPayment(db.Model):
+    id = db.Column(db.String(32), primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True)
+    provider_transaction_id = db.Column(db.String(64), unique=True)
+    mode = db.Column(db.String(8), nullable=False)
+    app_id = db.Column(db.String(32), nullable=False)
+    seller_id = db.Column(db.String(32), nullable=False)
+    mobile = db.Column(db.Boolean, nullable=False)
+    qr_url = db.Column(db.Text)
     expires_at = db.Column(db.Integer, nullable=False)
     order = db.relationship('Order')
 
@@ -617,6 +633,7 @@ def erase_user_records(user):
 
     user_orders = db.select(Order.id).where(Order.user_id == user.id)
     StripePayment.query.filter(StripePayment.order_id.in_(user_orders)).delete(synchronize_session=False)
+    AlipayPayment.query.filter(AlipayPayment.order_id.in_(user_orders)).delete(synchronize_session=False)
     Order.query.filter_by(user_id=user.id).delete()
     SubscriptionToken.query.filter_by(user_id=user.id).delete()
     PasswordReset.query.filter_by(user_id=user.id).delete()
@@ -1424,7 +1441,8 @@ def subscription_content(kind, token):
 def purchase():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    return render_template('purchase.html', username=session.get('username'), purchase_plans=PURCHASE_PLANS,
+    alipay = alipay_settings()
+    return render_template('purchase.html', alipay_mode=alipay.mode if alipay else None, username=session.get('username'), purchase_plans=PURCHASE_PLANS,
                            purchase_csrf=session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
                            stripe_test_mode=stripe_settings()[0].startswith('sk_test_'))
 
@@ -1707,6 +1725,15 @@ def stripe_settings():
 
 @app.route('/api/purchase', methods=['POST'])
 def api_purchase():
+    return start_purchase()
+
+
+@app.route('/api/purchase/alipay', methods=['POST'])
+def api_purchase_alipay():
+    return start_purchase(alipay=True)
+
+
+def start_purchase(*, alipay=False):
     user_id = session.get('user_id')
     if user_id is None:
         return jsonify(message='请先登录'), 401
@@ -1721,6 +1748,15 @@ def api_purchase():
     if not plan or 'price_cents' not in plan:
         return jsonify(message='产品不存在或暂不支持购买'), 400
     amount = plan['price_cents']
+    if alipay:
+        settings = alipay_settings()
+        mobile = data.get('mobile')
+        if type(mobile) is not bool:
+            return jsonify(message='设备类型无效'), 400
+        if settings is None or current_app.secret_key in (None, 'your-secret-key-change-this'):
+            return jsonify(message='支付宝尚未配置，请联系管理员'), 503
+        return start_alipay_purchase(settings, user_id, name, amount, mobile)
+
     key, webhook_secret = stripe_settings()
     if (not key.startswith(('sk_test_', 'sk_live_')) or not webhook_secret.startswith('whsec_')
             or current_app.secret_key in (None, 'your-secret-key-change-this')):
@@ -1776,12 +1812,72 @@ def api_purchase():
         return jsonify(message='暂时无法创建付款二维码，请稍后重试'), 502
 
 
+def start_alipay_purchase(settings, user_id, name, amount, mobile):
+    try:
+        base = public_url()
+        if not base.startswith('https://'):
+            raise ValueError('Alipay requires an HTTPS callback URL')
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            return jsonify(message='请先登录'), 401
+        now = int(time.time())
+        payment = (AlipayPayment.query.join(Order)
+                   .filter(Order.user_id == user_id, Order.product_name == name,
+                           Order.status == 'awaiting_payment', Order.price == amount / 100,
+                           AlipayPayment.mode == settings.mode, AlipayPayment.app_id == settings.app_id,
+                           AlipayPayment.seller_id == settings.seller_id, AlipayPayment.expires_at > now)
+                   .order_by(Order.id.desc()).first())
+        if payment is None:
+            order = Order(user_id=user_id, product_name=name, price=amount / 100, status='awaiting_payment')
+            db.session.add(order)
+            db.session.flush()
+            payment = AlipayPayment(id=secrets.token_hex(16), order_id=order.id, mobile=mobile,
+                                    mode=settings.mode, app_id=settings.app_id, seller_id=settings.seller_id,
+                                    expires_at=now + PAYMENT_TTL)
+            db.session.add(payment)
+        if payment.mobile != mobile:
+            db.session.rollback()
+            return jsonify(message='该套餐已有待付款的支付宝订单，请在原设备完成付款，或等订单过期后重试。'), 409
+        reference, expires_at, qr_url = payment.id, payment.expires_at, payment.qr_url
+        db.session.commit()
+
+        if mobile or qr_url is None:
+            fields = payment_fields(
+                settings, mobile=mobile, reference=reference, name=name, cents=amount, expires_at=expires_at,
+                notify_url=base + url_for('alipay_notify'),
+                return_url=base + url_for('purchase', payment=reference, provider='alipay'),
+            )
+        if mobile:
+            response = jsonify(payment_id=reference, action=settings.gateway, fields=fields)
+        else:
+            if qr_url is None:
+                qr_url = precreate_qr(settings, fields, reference)
+                if not lock_active_user(user_id):
+                    db.session.rollback()
+                    return jsonify(message='请先登录'), 401
+                payment = db.session.get(AlipayPayment, reference)
+                if payment is None:
+                    db.session.rollback()
+                    return jsonify(message='订单已失效'), 409
+                payment.qr_url = qr_url
+                db.session.commit()
+            response = jsonify(payment_id=reference, qr=payment_qr(qr_url))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except (OSError, TypeError, ValueError, requests.RequestException, SQLAlchemyError, SubscriptionError) as exc:
+        db.session.rollback()
+        current_app.logger.warning('创建支付宝付款失败：error_type=%s', type(exc).__name__)
+        return jsonify(message='暂时无法发起支付宝付款，请稍后重试'), 502
+
+
 @app.route('/api/purchase/status/<payment_id>')
 def purchase_status(payment_id):
     user_id = session.get('user_id')
     if user_id is None:
         return jsonify(message='请先登录'), 401
     payment = db.session.get(StripePayment, payment_id)
+    if payment is None:
+        payment = db.session.get(AlipayPayment, payment_id)
     if payment is None or payment.order.user_id != user_id:
         return jsonify(message='付款订单不存在'), 404
     status = payment.order.status
@@ -1817,32 +1913,74 @@ def stripe_webhook():
             or not isinstance(checkout.get('id'), str)):
         return '', 400
 
+    return '', fulfill_paid_order(StripePayment, reference, checkout['id'], checkout.get('amount_total'))
+
+
+@app.route('/api/alipay/notify', methods=['POST'])
+def alipay_notify():
+    settings = alipay_settings()
+    if settings is None:
+        return 'failure', 503
+    fields = request.form.to_dict()
+    if len(fields) != len(list(request.form.items(multi=True))):
+        return 'failure', 400
     try:
-        payment = db.session.get(StripePayment, reference)
+        if not valid_notification(settings, fields):
+            return 'failure', 400
+    except OSError:
+        return 'failure', 503
+
+    reference = fields.get('out_trade_no', '')
+    transaction_id = fields.get('trade_no', '')
+    amount_text = fields.get('total_amount', '')
+    if (fields.get('app_id') != settings.app_id or fields.get('seller_id') != settings.seller_id
+            or not re.fullmatch(r'[0-9a-f]{32}', reference)
+            or not re.fullmatch(r'[0-9]{1,64}', transaction_id)
+            or not re.fullmatch(r'[0-9]{1,12}(?:\.[0-9]{1,2})?', amount_text)):
+        return 'failure', 400
+    if fields.get('trade_status') not in ('TRADE_SUCCESS', 'TRADE_FINISHED'):
+        return 'success'
+    amount = int(Decimal(amount_text) * 100)
+    result = fulfill_paid_order(AlipayPayment, reference, transaction_id, amount, alipay=settings)
+    return ('success' if result == 200 else 'failure'), result
+
+
+def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None):
+    try:
+        payment = db.session.get(model, reference)
         if payment is None:
-            current_app.logger.warning('找不到已付款的 Stripe 订单：reference=%s', reference)
-            return '', 200
+            current_app.logger.warning('找不到已付款的 支付订单：reference=%s', reference)
+            return 200
         user_id = payment.order.user_id
         if not lock_active_user(user_id):
             db.session.rollback()
-            current_app.logger.warning('已付款的 Stripe 订单账号已删除：reference=%s', reference)
-            return '', 200
+            current_app.logger.warning('已付款的 支付订单账号已删除：reference=%s', reference)
+            return 200
         # Reload after the lock so duplicate webhook deliveries cannot both claim this order.
         db.session.expire_all()
-        payment = db.session.get(StripePayment, reference)
+        payment = db.session.get(model, reference)
         if payment is None:
             db.session.rollback()
-            return '', 200
+            return 200
         order = payment.order
-        if (type(checkout.get('amount_total')) is not int
-                or checkout['amount_total'] != round(order.price * 100)
-                or (payment.checkout_session_id and payment.checkout_session_id != checkout.get('id'))):
+        if alipay and (payment.mode, payment.app_id, payment.seller_id) != (
+                alipay.mode, alipay.app_id, alipay.seller_id):
             db.session.rollback()
-            return '', 400
+            return 400
+        transaction_attr = 'provider_transaction_id' if alipay else 'checkout_session_id'
+        recorded_transaction = getattr(payment, transaction_attr)
+        if (type(amount) is not int or amount != round(order.price * 100)
+                or (recorded_transaction and recorded_transaction != transaction_id)):
+            db.session.rollback()
+            return 400
         if order.status != 'awaiting_payment':
             db.session.rollback()
-            return '', 200
-        payment.checkout_session_id = checkout['id']
+            return 200
+        setattr(payment, transaction_attr, transaction_id)
+        if alipay and alipay.mode == 'sandbox':
+            order.status = 'test_completed'
+            db.session.commit()
+            return 200
         order_id, name = order.id, order.product_name
         order.status = 'payment_processing'
         order.created_at = datetime.utcnow()
@@ -1851,14 +1989,14 @@ def stripe_webhook():
         # Claim durably before contacting 3x-ui. An ambiguous panel failure must not renew twice.
         if not lock_active_user(user_id):
             db.session.rollback()
-            current_app.logger.warning('Stripe 订单开通前账号已删除：reference=%s', reference)
-            return '', 200
+            current_app.logger.warning('支付订单开通前账号已删除：reference=%s', reference)
+            return 200
         user = db.session.get(User, user_id)
         order = db.session.get(Order, order_id)
         try:
             apply_purchase_plan(user, name)
         except PanelError as exc:
-            current_app.logger.error('Stripe 已收款但套餐开通待核对：order_id=%s error_type=%s',
+            current_app.logger.error('付款已确认但套餐开通待核对：order_id=%s error_type=%s',
                                      order_id, type(exc).__name__)
             order.status = 'payment_review'
         else:
@@ -1867,9 +2005,9 @@ def stripe_webhook():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.exception('处理 Stripe 订单失败：reference=%s', reference)
-        return '', 500
-    return '', 200
+        current_app.logger.exception('处理 支付订单失败：reference=%s', reference)
+        return 500
+    return 200
 
 
 def format_bytes(size_bytes):

@@ -1,12 +1,19 @@
+import base64
 import hashlib
 import hmac
 import json
 import os
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from flask import Flask
+
+from alipay_checkout import signing_content
 
 from app import Order, User, app, db
 from three_xui import PanelError
@@ -100,3 +107,58 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(self.webhook(reference).status_code, 200)
         self.activate.assert_called_once()
         self.assertEqual(Order.query.one().status, 'payment_review')
+
+
+    def test_alipay_device_flows_and_signed_sandbox_completion(self):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        keys = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        private_path = keys / 'app.pem'
+        public_path = keys / 'alipay.pem'
+        private_path.write_bytes(private_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        public_path.write_bytes(private_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        self.enterContext(patch.dict(os.environ, {
+            'ALIPAY_MODE': 'sandbox', 'ALIPAY_APP_ID': '12345', 'ALIPAY_SELLER_ID': '67890',
+            'ALIPAY_PRIVATE_KEY_FILE': str(private_path), 'ALIPAY_PUBLIC_KEY_FILE': str(public_path),
+        }))
+        precreate = self.enterContext(patch('app.precreate_qr', return_value='https://qr.alipay.com/test'))
+
+        def purchase(mobile, name):
+            return self.client.post('/api/purchase/alipay', headers={'X-CSRF-Token': 'test-csrf'},
+                                    json={'product_name': name, 'mobile': mobile, 'price': 0.01})
+
+        desktop = purchase(False, 'Web 入门套件')
+        self.assertEqual(desktop.status_code, 200)
+        self.assertTrue(desktop.json['qr'].startswith('data:image/svg+xml;base64,'))
+        self.assertEqual(desktop.json, purchase(False, 'Web 入门套件').json)
+        precreate.assert_called_once()
+        self.assertEqual(precreate.call_args.args[1]['method'], 'alipay.trade.precreate')
+        self.assertEqual(purchase(True, 'Web 入门套件').status_code, 409)
+
+        mobile = purchase(True, 'web 高级套件')
+        self.assertEqual(mobile.status_code, 200)
+        self.assertEqual(mobile.json['fields']['method'], 'alipay.trade.wap.pay')
+        self.assertIn('alipaydev.com', mobile.json['action'])
+        self.assertIn('provider=alipay', mobile.json['fields']['return_url'])
+        reference = desktop.json['payment_id']
+        status_url = f'/api/purchase/status/{reference}'
+        self.assertEqual(self.client_for(self.other_id).get(status_url).status_code, 404)
+
+        def notify(amount='9.00', valid=True):
+            fields = {
+                'app_id': '12345', 'seller_id': '67890', 'out_trade_no': reference,
+                'trade_no': '2026113000000001', 'trade_status': 'TRADE_SUCCESS', 'total_amount': amount,
+            }
+            signature = private_key.sign(signing_content(fields), padding.PKCS1v15(), hashes.SHA256())
+            fields['sign_type'] = 'RSA2'
+            fields['sign'] = base64.b64encode(signature).decode() if valid else 'invalid'
+            return self.client.post('/api/alipay/notify', data=fields)
+
+        self.assertEqual(notify(valid=False).status_code, 400)
+        self.assertEqual(notify('0.01').status_code, 400)
+        self.assertEqual(self.client.get(status_url).json['status'], 'awaiting_payment')
+        self.assertEqual(notify().data, b'success')
+        self.assertEqual(notify().data, b'success')
+        self.assertEqual(self.client.get(status_url).json['status'], 'test_completed')
+        self.activate.assert_not_called()

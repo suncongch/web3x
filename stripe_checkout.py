@@ -42,8 +42,12 @@ def checkout_url(value):
 
 
 def checkout_qr(url):
+    return payment_qr(checkout_url(url))
+
+
+def payment_qr(url):
     qr = qrcode.QRCode(box_size=4, border=4, image_factory=SvgPathImage)
-    qr.add_data(checkout_url(url))
+    qr.add_data(url)
     output = BytesIO()
     qr.make_image().save(output)
     return 'data:image/svg+xml;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
