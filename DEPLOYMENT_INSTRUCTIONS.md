@@ -146,7 +146,7 @@ app.config['SECRET_KEY'] = 'your-secure-secret-key-here'
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///your_db_path/users.db'
 ```
 
-### 客服回复邮件提醒
+### 工单邮件提醒
 
 在部署目录的 `.env` 中填入 Gmail 发件地址和应用专用密码，然后重启 Web3X 服务使配置生效。
 
@@ -155,9 +155,11 @@ GMAIL_SMTP_USERNAME=your-account@gmail.com
 GMAIL_SMTP_APP_PASSWORD=your-app-password
 # 可选。设置后，所有客服回复提醒发送至此地址。
 GMAIL_SMTP_RECIPIENT=
+# 可选。收到用户工单消息后，向此地址发送管理员提醒。
+GMAIL_SMTP_ADMIN_RECIPIENT=
 ```
 
-服务通过 `smtp.gmail.com:465` 发信。管理员回复工单时，注册邮箱有效的用户会收到提醒。邮件只提示有新回复，用户登录网站后可查看正文。配置了 `PUBLIC_BASE_URL` 时，邮件会附上客服页面链接。
+服务通过 `smtp.gmail.com:465` 发信。管理员回复工单时，注册邮箱有效的用户会收到提醒。邮件只提示有新回复，用户登录网站后可查看正文。配置了 `PUBLIC_BASE_URL` 时，邮件会附上客服页面链接。设置管理员收件地址后，用户提交工单或追加消息时也会发送提醒，并附上对应的后台工单链接。
 
 ## 调试模式
 

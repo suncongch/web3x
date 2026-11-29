@@ -399,6 +399,9 @@ def protect_admin_responses(response):
 @app.route('/admin/login', methods=['GET', 'POST'])
 def admin_login():
     username, password_hash = admin_configuration()
+    ticket_id = request.args.get('ticket_id', '')
+    destination = (url_for('admin_tickets', ticket_id=ticket_id)
+                   if re.fullmatch(r'[0-9]{1,19}', ticket_id) else url_for('admin_users'))
     if request.method == 'POST':
         verify_admin_csrf()
         supplied_username = request.form.get('username', '')
@@ -415,11 +418,11 @@ def admin_login():
             session.clear()
             session['admin_fingerprint'] = admin_fingerprint(username, password_hash)
             session['admin_expires'] = time.time() + 1800
-            return redirect(url_for('admin_users'))
+            return redirect(destination)
         return render_template('admin_login.html', csrf_token=admin_csrf_token(),
                                error='用户名或密码错误'), 401
     if admin_authenticated(username, password_hash):
-        return redirect(url_for('admin_users'))
+        return redirect(destination)
     return render_template('admin_login.html', csrf_token=admin_csrf_token())
 
 
@@ -636,14 +639,14 @@ def admin_refresh_rules():
 @app.route('/admin/tickets')
 def admin_tickets():
     username, password_hash = admin_configuration()
+    ticket_id = request.args.get('ticket_id', '')
     if not admin_authenticated(username, password_hash):
-        return redirect(url_for('admin_login'))
+        return redirect(url_for('admin_login', ticket_id=ticket_id or None))
     tickets = (Ticket.query.options(selectinload(Ticket.user), selectinload(Ticket.attachments),
                                     selectinload(Ticket.messages).selectinload(TicketMessage.images))
                .order_by(Ticket.updated_at.desc(), Ticket.id.desc()).all())
     selected = None
-    ticket_id = request.args.get('ticket_id', '')
-    if ticket_id.isdecimal():
+    if re.fullmatch(r'[0-9]{1,19}', ticket_id):
         selected = next((ticket for ticket in tickets if ticket.id == int(ticket_id)), None)
     if selected is None and tickets:
         selected = tickets[0]
@@ -679,21 +682,14 @@ def admin_update_ticket(ticket_id):
     return redirect(url_for('admin_tickets', ticket_id=ticket.id))
 
 
-def notify_support_reply(ticket):
+def send_support_notification(recipient, subject, body, path, ticket_id):
     sender = os.environ.get('GMAIL_SMTP_USERNAME', '').strip()
     password = ''.join(os.environ.get('GMAIL_SMTP_APP_PASSWORD', '').split())
-    if not sender or not password:
-        return False
-    user = ticket.user
-    if user is None or user.deleted_at is not None:
-        return False
-    recipient = os.environ.get('GMAIL_SMTP_RECIPIENT', '').strip() or user.email
-    if '@' not in recipient:
+    if not sender or not password or '@' not in recipient:
         return False
 
-    body = '你收到了一条新的 Web3X 客服回复。请登录网站，在「客服」页面查看消息。'
     try:
-        body += f"\n\n{public_url()}{url_for('support')}"
+        body += f"\n\n{public_url()}{path}"
     except SubscriptionError:
         pass
 
@@ -701,7 +697,7 @@ def notify_support_reply(ticket):
         email = EmailMessage()
         email['From'] = Address(display_name='Web3X 客服', addr_spec=sender)
         email['To'] = Address(addr_spec=recipient)
-        email['Subject'] = 'Web3X 有新的客服回复'
+        email['Subject'] = subject
         email.set_content(body)
         with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=5, context=ssl.create_default_context()) as smtp:
             smtp.login(sender, password)
@@ -709,8 +705,29 @@ def notify_support_reply(ticket):
         return True
     except (OSError, ValueError, MessageError) as exc:
         current_app.logger.warning('客服邮件提醒发送失败：ticket_id=%s error_type=%s',
-                                   ticket.id, type(exc).__name__)
+                                   ticket_id, type(exc).__name__)
         return False
+
+
+def notify_support_reply(ticket):
+    user = ticket.user
+    if user is None or user.deleted_at is not None:
+        return False
+    recipient = os.environ.get('GMAIL_SMTP_RECIPIENT', '').strip() or user.email
+    return send_support_notification(
+        recipient, 'Web3X 有新的客服回复',
+        '你收到了一条新的 Web3X 客服回复。请登录网站，在「客服」页面查看消息。',
+        url_for('support'), ticket.id,
+    )
+
+
+def notify_support_staff(ticket):
+    recipient = os.environ.get('GMAIL_SMTP_ADMIN_RECIPIENT', '').strip()
+    return send_support_notification(
+        recipient, 'Web3X 有新的工单消息',
+        '有用户发送了新的工单消息。请登录管理员后台查看工单。',
+        url_for('admin_tickets', ticket_id=ticket.id), ticket.id,
+    )
 
 
 @app.route('/admin/tickets/<int:ticket_id>/messages', methods=['POST'])
@@ -1246,6 +1263,7 @@ def support_add_ticket_message():
         current_app.logger.exception('追加工单消息失败')
         return fail('发送失败，请稍后重试。', 500)
     else:
+        notify_support_staff(ticket)
         if is_ajax:
             return jsonify(
                 success=True,
