@@ -61,6 +61,7 @@ class User(db.Model):
     password = db.Column(db.String(200), nullable=False)
     can_use_external_nodes = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     deleted_at = db.Column(db.DateTime, nullable=True)
+    session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
 
     def set_password(self, password):
         self.password = generate_password_hash(password)
@@ -164,6 +165,16 @@ class SubscriptionToken(db.Model):
     token = db.Column(db.String(64), unique=True, nullable=False)
 
 
+class PasswordReset(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    code_hash = db.Column(db.String(64), nullable=False, default='')
+    expires_at = db.Column(db.Integer, nullable=False, default=0)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    sent_at = db.Column(db.Integer, nullable=False, default=0)
+    window_started_at = db.Column(db.Integer, nullable=False, default=0)
+    send_count = db.Column(db.Integer, nullable=False, default=0)
+
+
 class AppSetting(db.Model):
     key = db.Column(db.String(80), primary_key=True)
     value = db.Column(db.Text, nullable=False)
@@ -179,6 +190,8 @@ with app.app_context(), db.engine.begin() as connection:
             'ALTER TABLE user ADD COLUMN can_use_external_nodes BOOLEAN NOT NULL DEFAULT 0')
     if 'deleted_at' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN deleted_at DATETIME')
+    if 'session_version' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0')
 
 
 def current_product(user_id):
@@ -228,6 +241,7 @@ def start_user_session(user):
     session.clear()
     session['user_id'] = user.id
     session['username'] = user.username
+    session['user_session_version'] = user.session_version
 
 
 def admin_configuration():
@@ -373,18 +387,22 @@ def start_subscription_timing():
 
 
 @app.before_request
-def clear_deleted_user_session():
+def clear_invalid_user_session():
     user_id = session.get('user_id')
     if user_id is not None:
         user = db.session.get(User, user_id)
-        if user is None or user.deleted_at is not None:
+        if (user is None or user.deleted_at is not None
+                or session.get('user_session_version', 0) != user.session_version):
             session.pop('user_id', None)
             session.pop('username', None)
+            session.pop('user_session_version', None)
+            session.pop('subscription_csrf', None)
 
 
 @app.after_request
 def protect_admin_responses(response):
-    if request.path == '/admin' or request.path.startswith('/admin/'):
+    if (request.path == '/admin' or request.path.startswith('/admin/')
+            or request.endpoint in ('forgot_password', 'reset_password')):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -763,20 +781,19 @@ def admin_update_ticket(ticket_id):
     return redirect(url_for('admin_tickets', ticket_id=ticket.id))
 
 
-def send_support_notification(recipient, subject, body, path, ticket_id):
+def gmail_credentials():
     sender = os.environ.get('GMAIL_SMTP_USERNAME', '').strip()
     password = ''.join(os.environ.get('GMAIL_SMTP_APP_PASSWORD', '').split())
+    return sender, password
+
+
+def send_gmail_message(recipient, subject, body, *, sender_name='Web3X'):
+    sender, password = gmail_credentials()
     if not sender or not password or '@' not in recipient:
         return False
-
-    try:
-        body += f"\n\n{public_url()}{path}"
-    except SubscriptionError:
-        pass
-
     try:
         email = EmailMessage()
-        email['From'] = Address(display_name='Web3X 客服', addr_spec=sender)
+        email['From'] = Address(display_name=sender_name, addr_spec=sender)
         email['To'] = Address(addr_spec=recipient)
         email['Subject'] = subject
         email.set_content(body)
@@ -785,9 +802,21 @@ def send_support_notification(recipient, subject, body, path, ticket_id):
             smtp.send_message(email)
         return True
     except (OSError, ValueError, MessageError) as exc:
-        current_app.logger.warning('客服邮件提醒发送失败：ticket_id=%s error_type=%s',
-                                   ticket_id, type(exc).__name__)
+        current_app.logger.warning('Gmail 发送失败：error_type=%s', type(exc).__name__)
         return False
+
+
+def send_support_notification(recipient, subject, body, path, ticket_id):
+    if not recipient or not all(gmail_credentials()):
+        return False
+    try:
+        body += f"\n\n{public_url()}{path}"
+    except SubscriptionError:
+        pass
+    if send_gmail_message(recipient, subject, body, sender_name='Web3X 客服'):
+        return True
+    current_app.logger.warning('客服邮件提醒未发送：ticket_id=%s', ticket_id)
+    return False
 
 
 def notify_support_reply(ticket):
@@ -1017,6 +1046,132 @@ def login():
         return redirect(url_for('home'))
 
     return render_template('login.html')
+
+PASSWORD_RESET_TTL = 10 * 60
+PASSWORD_RESET_COOLDOWN = 60
+PASSWORD_RESET_WINDOW = 60 * 60
+PASSWORD_RESET_SEND_LIMIT = 5
+PASSWORD_RESET_ATTEMPT_LIMIT = 5
+
+
+def password_reset_digest(user_id, code):
+    return hmac.new(current_app.secret_key.encode(), f'password-reset:{user_id}:{code}'.encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def render_password_reset(step, email='', error=None, status=200):
+    return render_template(
+        'password_reset.html', step=step, email=email, error=error,
+        csrf_token=session.setdefault('password_reset_csrf', secrets.token_urlsafe(32)),
+    ), status
+
+
+def verify_password_reset_csrf():
+    supplied = request.form.get('csrf_token', '')
+    expected = session.get('password_reset_csrf')
+    if not isinstance(expected, str) or not secrets.compare_digest(expected.encode(), supplied.encode()):
+        abort(400, '请求验证失败，请刷新页面后重试')
+
+
+@app.route('/forgot-password', methods=['GET', 'POST'])
+def forgot_password():
+    if request.method == 'GET':
+        return render_password_reset('request', session.get('password_reset_email', ''))
+    verify_password_reset_csrf()
+    email = request.form.get('email', '').strip()
+    try:
+        if len(email) > 120 or '@' not in email:
+            raise ValueError
+        Address(addr_spec=email)
+    except (ValueError, MessageError):
+        return render_password_reset('request', email[:120], '请输入有效的注册邮箱。', 400)
+    if (not current_app.secret_key or current_app.secret_key == 'your-secret-key-change-this'
+            or not all(gmail_credentials())):
+        return render_password_reset('request', email, '密码重置服务暂不可用，请联系管理员。', 503)
+
+    user = User.query.filter_by(email=email, deleted_at=None).first()
+    if user is not None:
+        try:
+            if lock_active_user(user.id):
+                now = int(time.time())
+                reset = db.session.get(PasswordReset, user.id)
+                if reset is None:
+                    reset = PasswordReset(user_id=user.id, attempts=0, expires_at=0, sent_at=0,
+                                          window_started_at=0, send_count=0)
+                    db.session.add(reset)
+                if now - reset.window_started_at >= PASSWORD_RESET_WINDOW:
+                    reset.window_started_at = now
+                    reset.send_count = 0
+                if now - reset.sent_at >= PASSWORD_RESET_COOLDOWN and reset.send_count < PASSWORD_RESET_SEND_LIMIT:
+                    code = f'{secrets.randbelow(1_000_000):06d}'
+                    reset.code_hash = password_reset_digest(user.id, code)
+                    reset.expires_at = now + PASSWORD_RESET_TTL
+                    reset.attempts = 0
+                    reset.sent_at = now
+                    reset.send_count += 1
+                    db.session.commit()
+                    send_gmail_message(
+                        email, 'Web3X 密码重置验证码',
+                        f'你的密码重置验证码为 {code}，有效期 10 分钟。请在 Web3X 密码重置页面输入验证码。',
+                    )
+                else:
+                    db.session.rollback()
+            else:
+                db.session.rollback()
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception('保存密码重置验证码失败')
+    session['password_reset_email'] = email
+    flash('如果该邮箱已注册，验证码将发送至该邮箱。请检查收件箱或垃圾邮件。', 'password-reset')
+    return redirect(url_for('reset_password'))
+
+
+@app.route('/reset-password', methods=['GET', 'POST'])
+def reset_password():
+    if request.method == 'GET':
+        return render_password_reset('verify', session.get('password_reset_email', ''))
+    verify_password_reset_csrf()
+    email = request.form.get('email', '').strip()
+    code = request.form.get('code', '').strip()
+    password = request.form.get('password', '')
+    confirmation = request.form.get('confirm_password', '')
+    if len(email) > 120 or '@' not in email or not re.fullmatch(r'[0-9]{6}', code):
+        return render_password_reset('verify', email[:120], '请输入注册邮箱和 6 位验证码。', 400)
+    if len(password) not in range(8, 129) or confirmation != password:
+        return render_password_reset('verify', email, '新密码须为 8–128 个字符，两次输入须一致。', 400)
+    if not current_app.secret_key or current_app.secret_key == 'your-secret-key-change-this':
+        return render_password_reset('verify', email, '密码重置服务暂不可用，请联系管理员。', 503)
+
+    user = User.query.filter_by(email=email, deleted_at=None).first()
+    invalid_code = '验证码不正确、已过期或尝试次数已用完。请核对后重试，或重新获取验证码。'
+    if user is None:
+        return render_password_reset('verify', email, invalid_code, 400)
+    try:
+        if not lock_active_user(user.id):
+            db.session.rollback()
+            return render_password_reset('verify', email, invalid_code, 400)
+        reset = db.session.get(PasswordReset, user.id)
+        if reset is None or reset.expires_at <= time.time() or reset.attempts >= PASSWORD_RESET_ATTEMPT_LIMIT:
+            db.session.rollback()
+            return render_password_reset('verify', email, invalid_code, 400)
+        if not secrets.compare_digest(reset.code_hash, password_reset_digest(user.id, code)):
+            reset.attempts += 1
+            db.session.commit()
+            return render_password_reset('verify', email, invalid_code, 400)
+        user.set_password(password)
+        user.session_version = User.session_version + 1
+        reset.code_hash = ''
+        reset.expires_at = 0
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存新密码失败')
+        return render_password_reset('verify', email, '无法完成密码重置，请稍后重试。', 500)
+
+    session.clear()
+    flash('密码已重置，请使用新密码登录。', 'password-reset')
+    return redirect(url_for('login'))
+
 
 @app.route('/home')
 def home():

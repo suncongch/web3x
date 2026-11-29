@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>登录 - Web3X</title>
+    <title>{% block title %}登录{% endblock %} - Web3X</title>
     <style>
         * {
             margin: 0;
@@ -62,6 +62,8 @@
             box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
         }
 
+        .auth-status { color: #2d3748; line-height: 1.5; margin-bottom: 20px; }
+
         .error-message {
             background: #fed7d7;
             color: #c53030;
@@ -117,12 +119,17 @@
 </head>
 <body>
     <div class="login-container">
-        <h1>🔐 登录</h1>
+        <h1>{% block heading %}🔐 登录{% endblock %}</h1>
+
+        {% for message in get_flashed_messages(category_filter=['password-reset']) %}
+        <p class="auth-status" role="status">{{ message }}</p>
+        {% endfor %}
         
         {% if error %}
-        <div class="error-message show">{{ error }}</div>
+        <div class="error-message show" role="alert">{{ error }}</div>
         {% endif %}
 
+        {% block auth_content %}
         <form method="POST">
             <div class="form-group">
                 <label for="username">用户名</label>
@@ -138,8 +145,12 @@
         </form>
 
         <div class="register-link">
+            <a href="{{ url_for('forgot_password') }}">忘记密码？</a>
+        </div>
+        <div class="register-link">
             还没有账户？ <a href="{{ url_for('register') }}">点击注册</a>
         </div>
+        {% endblock %}
     </div>
 </body>
 </html>
