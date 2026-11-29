@@ -99,28 +99,23 @@
         transform: scale(0.98);
     }
 
-    .buy-btn.loading {
+    .buy-btn:disabled {
         opacity: 0.7;
         cursor: not-allowed;
     }
 
-    /* 购买成功提示 */
-    .success-modal {
-        display: none;
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        background: rgba(0, 0, 0, 0.5);
-        justify-content: center;
-        align-items: center;
-        z-index: 1000;
+    .payment-dialog {
+        margin: auto;
+        width: min(400px, calc(100% - 32px));
+        border: 0;
+        border-radius: 10px;
+        color: #2d3748;
     }
 
-    .success-modal.show {
-        display: flex;
-    }
+    .payment-dialog::backdrop { background: rgb(15 23 42 / 65%); }
+    .payment-qr { display: block; width: min(260px, 100%); height: auto; margin: 12px auto; }
+    .payment-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+    .payment-close { padding: 8px 16px; margin-top: 16px; cursor: pointer; }
 
     .success-content {
         background: white;
@@ -129,21 +124,6 @@
         text-align: center;
         box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
         max-width: 400px;
-    }
-
-    .success-icon {
-        font-size: 60px;
-        margin-bottom: 20px;
-        animation: scaleIn 0.5s ease;
-    }
-
-    @keyframes scaleIn {
-        from {
-            transform: scale(0);
-        }
-        to {
-            transform: scale(1);
-        }
     }
 
     .success-title {
@@ -175,23 +155,6 @@
 
     .success-button:hover {
         transform: scale(1.05);
-    }
-
-    /* 加载中状态 */
-    .spinner {
-        display: inline-block;
-        width: 16px;
-        height: 16px;
-        border: 2px solid #f3f3f3;
-        border-top: 2px solid #667eea;
-        border-radius: 50%;
-        animation: spin 0.8s linear infinite;
-        margin-right: 8px;
-    }
-
-    @keyframes spin {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
     }
 
     .filter-section {
@@ -244,6 +207,9 @@
 
 {% block content %}
 <h1 class="section-title">🛒 浏览产品</h1>
+{% if stripe_test_mode %}
+<p>Stripe 测试模式，使用测试卡付款时不会实际扣款。</p>
+{% endif %}
 <p>当前套餐未到期时，新套餐的天数加到当前到期日，套餐到期后，按新套餐重新开始。</p>
 <p></p>
 <p></p>
@@ -266,8 +232,8 @@
             <div class="product-name">Web 入门套件</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price">¥9 每月</div>
-                <button class="buy-btn" onclick="purchaseProduct('Web 入门套件', 9, this)">立即购买</button>
+                <div class="product-price">¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }} 每月</div>
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">立即购买</button>
             </div>
         </div>
     </div>
@@ -278,8 +244,8 @@
             <div class="product-name">web 高级套件</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price">¥24 每季度</div>
-                <button class="buy-btn" onclick="purchaseProduct('web 高级套件', 24, this)">立即购买</button>
+                <div class="product-price">¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }} 每季度</div>
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">立即购买</button>
             </div>
         </div>
     </div>
@@ -287,99 +253,124 @@
     
 </div>
 
-<!-- 购买成功提示 -->
-<div class="success-modal" id="success-modal">
+<dialog class="payment-dialog" id="payment-dialog" aria-labelledby="payment-title">
     <div class="success-content">
-        <div class="success-icon">✅</div>
-        <div class="success-title">购买成功！</div>
-        <div class="success-message">
-            <p id="product-name"></p>
-            <p id="product-price"></p>
-            <p style="color: #667eea; margin-top: 10px;">订单已提交，感谢您的购买！</p>
+        <h2 class="success-title" id="payment-title">Stripe 付款</h2>
+        <p class="success-message" id="payment-message" role="status" aria-live="polite"></p>
+        <div id="checkout-details" hidden>
+            <img class="payment-qr" id="payment-qr" alt="Stripe 结账二维码">
+            <div class="payment-actions">
+                <a class="success-button" id="checkout-link" target="_blank" rel="noopener noreferrer">打开 Stripe 付款</a>
+            </div>
         </div>
-        <a class="success-button" id="purchase-return-home" href="{{ url_for('home') }}">返回主页</a>
+        <div id="payment-complete" hidden>
+            <a class="success-button" href="{{ url_for('home') }}">返回主页</a>
+        </div>
+        <form method="dialog">
+            <button class="payment-close" autofocus>关闭</button>
+        </form>
     </div>
-</div>
+</dialog>
 
 <script>
-/**
- * 购买产品函数
- * @param {string} productName - 产品名称
- * @param {number} price - 产品价格
- * @param {HTMLElement} button - 点击的按钮元素
- */
-function purchaseProduct(productName, price, button) {
-    // 禁用按钮并显示加载状态
-    const originalText = button.innerText;
-    button.disabled = true;
-    button.classList.add('loading');
-    button.innerHTML = '<span class="spinner"></span>处理中...';
-    
-    // 调用购买接口
-    fetch('/api/purchase', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-            product_name: productName,
-            price: price
-        })
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.success) {
-            // 显示成功提示
-            showSuccessModal(productName, price);
-            resetButton(button, originalText);
-        } else {
-            // 显示错误信息
-            alert('购买失败: ' + (data.message || '未知错误'));
-            resetButton(button, originalText);
-        }
-    })
-    .catch(error => {
-        console.error('错误:', error);
-        alert('购买出错，请稍后重试');
-        resetButton(button, originalText);
-    });
-}
+    const dialog = document.getElementById('payment-dialog');
+    const message = document.getElementById('payment-message');
+    const checkoutDetails = document.getElementById('checkout-details');
+    const complete = document.getElementById('payment-complete');
+    let activePayment = null;
+    let timer;
+    let displayVersion = 0;
 
-/**
- * 重置按钮状态
- * @param {HTMLElement} button - 按钮元素
- * @param {string} originalText - 原始文本
- */
-function resetButton(button, originalText) {
-    button.disabled = false;
-    button.classList.remove('loading');
-    button.innerText = originalText;
-}
-
-/**
- * 显示成功提示框
- * @param {string} productName - 产品名称
- * @param {number} price - 产品价格
- */
-function showSuccessModal(productName, price) {
-    document.getElementById('product-name').innerText = '产品: ' + productName;
-    document.getElementById('product-price').innerText = '金额: ¥' + price;
-    document.getElementById('success-modal').classList.add('show');
-    document.getElementById('purchase-return-home').focus();
-}
-
-/**
- * 关闭成功提示框
- */
-function closeSuccessModal() {
-    document.getElementById('success-modal').classList.remove('show');
-}
-
-// 点击背景关闭模态框
-document.getElementById('success-modal').addEventListener('click', function(e) {
-    if (e.target === this) {
-        closeSuccessModal();
+    function showPaymentDialog(text) {
+        const version = ++displayVersion;
+        activePayment = null;
+        checkoutDetails.hidden = true;
+        complete.hidden = true;
+        message.textContent = text;
+        if (!dialog.open) dialog.showModal();
+        return version;
     }
-});
+
+    async function checkPayment(paymentId, version) {
+        let repeat = false;
+        try {
+            const response = await fetch({{ url_for('purchase_status', payment_id='payment-placeholder')|tojson }}.replace(
+                'payment-placeholder', encodeURIComponent(paymentId)), {cache: 'no-store'});
+            const data = await response.json();
+            if (!dialog.open || version !== displayVersion) return;
+            if (!response.ok) throw new Error(data.message || '无法读取付款状态。');
+            switch (data.status) {
+                case 'completed':
+                    checkoutDetails.hidden = true;
+                    complete.hidden = false;
+                    message.textContent = '付款成功，套餐已开通。';
+                    break;
+                case 'payment_processing':
+                    checkoutDetails.hidden = true;
+                    message.textContent = '付款已确认，正在开通套餐…';
+                    repeat = true;
+                    break;
+                case 'payment_review':
+                    checkoutDetails.hidden = true;
+                    message.textContent = '付款已确认，套餐需要客服核对。请联系站内客服。';
+                    break;
+                case 'expired':
+                case 'cancelled':
+                    checkoutDetails.hidden = true;
+                    message.textContent = '该订单已失效，请重新选择套餐。';
+                    break;
+                default:
+                    repeat = true;
+                    message.textContent = checkoutDetails.hidden ? '正在等待 Stripe 确认付款…' : '请扫码，或打开 Stripe 付款页面。';
+            }
+        } catch (error) {
+            if (!dialog.open || version !== displayVersion) return;
+            message.textContent = error.message || '无法读取付款状态。';
+            repeat = true;
+        }
+        if (repeat && dialog.open && activePayment === paymentId && version === displayVersion) {
+            timer = setTimeout(() => checkPayment(paymentId, version), 3000);
+        }
+    }
+
+    document.querySelectorAll('[data-purchase-plan]').forEach(button => {
+        button.addEventListener('click', async () => {
+            const version = showPaymentDialog('正在生成付款二维码…');
+            button.disabled = true;
+            try {
+                const response = await fetch({{ url_for('api_purchase')|tojson }}, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': {{ purchase_csrf|tojson }}},
+                    body: JSON.stringify({product_name: button.dataset.purchasePlan}),
+                });
+                const data = await response.json();
+                if (!dialog.open || version !== displayVersion) return;
+                if (!response.ok) throw new Error(data.message || '生成付款二维码失败。');
+                document.getElementById('payment-qr').src = data.qr;
+                document.getElementById('checkout-link').href = data.checkout_url;
+                checkoutDetails.hidden = false;
+                activePayment = data.payment_id;
+                await checkPayment(activePayment, version);
+            } catch (error) {
+                if (dialog.open && version === displayVersion) {
+                    message.textContent = error.message || '生成付款二维码失败。';
+                }
+            } finally {
+                button.disabled = false;
+            }
+        });
+    });
+
+    dialog.addEventListener('close', () => {
+        clearTimeout(timer);
+        activePayment = null;
+        displayVersion++;
+    });
+    const returnedPayment = new URLSearchParams(location.search).get('payment');
+    if (returnedPayment && /^[0-9a-f]{32}$/.test(returnedPayment)) {
+        const version = showPaymentDialog('正在查询付款状态…');
+        activePayment = returnedPayment;
+        checkPayment(returnedPayment, version);
+    }
 </script>
 {% endblock %}

@@ -1,0 +1,49 @@
+"""Stripe Checkout and QR rendering for Web3X purchases."""
+
+import base64
+from io import BytesIO
+from urllib.parse import urlsplit
+
+import qrcode
+from qrcode.image.svg import SvgPathImage
+import stripe
+
+
+def create_checkout(secret_key, *, reference, name, amount, success_url, cancel_url):
+    client = stripe.StripeClient(secret_key, max_network_retries=1, http_client=stripe.RequestsClient(timeout=8))
+    return client.v1.checkout.sessions.create(
+        {
+            'mode': 'payment',
+            'payment_method_types': ['card'],
+            'client_reference_id': reference,
+            'success_url': success_url,
+            'cancel_url': cancel_url,
+            'line_items': [{
+                'quantity': 1,
+                'price_data': {
+                    'currency': 'cny',
+                    'unit_amount': amount,
+                    'product_data': {'name': name},
+                },
+            }],
+        },
+        options={'idempotency_key': f'web3x-checkout-{reference}'},
+    )
+
+
+def checkout_url(value):
+    if not isinstance(value, str):
+        raise ValueError('Stripe Checkout 未返回支付地址')
+    parts = urlsplit(value)
+    if (parts.scheme != 'https' or parts.netloc != 'checkout.stripe.com'
+            or not parts.path.startswith(('/c/pay/', '/g/pay/'))):
+        raise ValueError('Stripe Checkout 支付地址无效')
+    return value
+
+
+def checkout_qr(url):
+    qr = qrcode.QRCode(box_size=4, border=4, image_factory=SvgPathImage)
+    qr.add_data(checkout_url(url))
+    output = BytesIO()
+    qr.make_image().save(output)
+    return 'data:image/svg+xml;base64,' + base64.b64encode(output.getvalue()).decode('ascii')

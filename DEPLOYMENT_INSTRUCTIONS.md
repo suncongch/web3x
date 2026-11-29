@@ -161,6 +161,17 @@ GMAIL_SMTP_ADMIN_RECIPIENT=
 
 服务通过 `smtp.gmail.com:465` 发信。管理员回复工单时，注册邮箱有效的用户会收到提醒。邮件只提示有新回复，用户登录网站后可查看正文。配置了 `PUBLIC_BASE_URL` 时，邮件会附上客服页面链接。设置管理员收件地址后，用户提交工单或追加消息时也会发送提醒，并附上对应的后台工单链接。管理员可以在「工单管理 → 工单邮件提醒设置」中更新收件地址，留空并保存可关闭这类提醒。后台保存的地址优先于环境变量。
 
+### Stripe 付款
+
+安装 `requirements.txt` 里的依赖。在 Stripe 测试模式创建 Webhook，地址为站点的 `/api/stripe/webhook`，订阅 `checkout.session.completed` 和 `checkout.session.async_payment_succeeded`。将同一 Stripe 模式的 API 密钥和该端点的签名密钥写入部署目录的 `.env`，然后重启服务。
+
+```dotenv
+STRIPE_SECRET_KEY=sk_test_你的测试密钥
+STRIPE_WEBHOOK_SECRET=whsec_端点签名密钥
+```
+
+付款二维码打开 Stripe 托管结账页。Stripe 确认付款后才开通套餐。测试环境应连接独立的 3x-ui 面板，避免测试付款开通正式套餐。如果订单状态为 `payment_review`，请先核对 Stripe 的收款与 3x-ui 的开通结果，再人工处理。这样可以避免在开通结果不明时重复延长套餐。
+
 ## 调试模式
 
 ### 启用调试模式

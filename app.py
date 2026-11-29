@@ -7,7 +7,6 @@ from werkzeug.utils import secure_filename
 import gzip
 import json
 import logging
-import math
 import os
 import re
 import secrets
@@ -31,6 +30,9 @@ from three_xui import PanelError, ThreeXUI
 from subscription import (SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
                           extra_urls, panel_subscription_base, public_url)
 from urllib.parse import quote
+
+import stripe
+from stripe_checkout import checkout_qr, checkout_url, create_checkout
 
 env_path = Path(__file__).resolve().parent / '.env'
 load_dotenv(env_path)
@@ -78,6 +80,15 @@ class Order(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class StripePayment(db.Model):
+    id = db.Column(db.String(32), primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True)
+    checkout_session_id = db.Column(db.String(255), unique=True)
+    checkout_url = db.Column(db.Text)
+    expires_at = db.Column(db.Integer, nullable=False)
+    order = db.relationship('Order')
+
+
 TICKET_CATEGORIES = ('技术问题', '账户问题', '计费问题', '功能请求', '其他')
 TICKET_STATUSES = ('open', 'in_progress', 'resolved', 'closed')
 TICKET_IMAGE_MIME_TYPES = ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
@@ -97,12 +108,12 @@ PURCHASE_PLANS = {
         'extend_days': 30,
     },
     'Web 入门套件': {
-        'allow_repeat': True,
+        'price_cents': 900,
         'activate_total_gb': 100,
         'extend_days': 31,
     },
     'web 高级套件': {
-        'allow_repeat': True,
+        'price_cents': 2400,
         'activate_total_gb': 100,
         'extend_days': 92,
     },
@@ -196,7 +207,7 @@ with app.app_context(), db.engine.begin() as connection:
 
 def current_product(user_id):
     latest = (Order.query.filter(Order.user_id == user_id, Order.status.in_(('completed', 'cancelled')))
-              .order_by(Order.id.desc()).first())
+              .order_by(Order.created_at.desc(), Order.id.desc()).first())
     return latest if latest is not None and latest.status == 'completed' else None
 
 
@@ -604,6 +615,8 @@ def erase_user_records(user):
     for ticket in tickets:
         filenames.update(delete_ticket_records(ticket))
 
+    user_orders = db.select(Order.id).where(Order.user_id == user.id)
+    StripePayment.query.filter(StripePayment.order_id.in_(user_orders)).delete(synchronize_session=False)
     Order.query.filter_by(user_id=user.id).delete()
     SubscriptionToken.query.filter_by(user_id=user.id).delete()
     PasswordReset.query.filter_by(user_id=user.id).delete()
@@ -1411,7 +1424,9 @@ def subscription_content(kind, token):
 def purchase():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    return render_template('purchase.html', username=session.get('username'))
+    return render_template('purchase.html', username=session.get('username'), purchase_plans=PURCHASE_PLANS,
+                           purchase_csrf=session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
+                           stripe_test_mode=stripe_settings()[0].startswith('sk_test_'))
 
 SOFTWARE_DOWNLOAD_EXTENSIONS = (
     '.apk', '.appimage', '.deb', '.dmg', '.exe', '.ipa', '.msi', '.msix',
@@ -1686,102 +1701,176 @@ def logout():
     session.clear()
     return redirect(url_for('login'))
 
+def stripe_settings():
+    return os.environ.get('STRIPE_SECRET_KEY', '').strip(), os.environ.get('STRIPE_WEBHOOK_SECRET', '').strip()
+
+
 @app.route('/api/purchase', methods=['POST'])
 def api_purchase():
-    """
-    处理购买请求的 API 接口
-    
-    请求参数：
-        product_name: 产品名称
-        price: 产品价格
-    
-    返回值：
-        success: 是否成功
-        message: 返回信息
-        order_id: 订单 ID（成功时）
-    """
-    if 'user_id' not in session:
-        return jsonify({
-            'success': False,
-            'message': '请先登录'
-        }), 401
-    
-    data = request.get_json()
-    
-    if not data:
-        return jsonify({
-            'success': False,
-            'message': '请提供正确的数据'
-        }), 400
-    
-    product_name = data.get('product_name')
-    price = data.get('price')
-    
-    if not product_name or price is None:
-        return jsonify({
-            'success': False,
-            'message': '产品名称和价格不能为空'
-        }), 400
-    
-    if product_name not in PURCHASE_PLANS:
-        return jsonify({
-            'success': False,
-            'message': '产品不存在或暂不支持购买'
-        }), 400
-
     user_id = session.get('user_id')
-    user = db.session.get(User, user_id)
-    if user is None:
-        return jsonify({
-            'success': False,
-            'message': '用户不存在，请重新登录'
-        }), 401
+    if user_id is None:
+        return jsonify(message='请先登录'), 401
+    expected = session.get('purchase_csrf')
+    supplied = request.headers.get('X-CSRF-Token', '')
+    if not isinstance(expected, str) or not secrets.compare_digest(expected.encode(), supplied.encode()):
+        return jsonify(message='请求验证失败，请刷新页面后重试'), 400
+
+    data = request.get_json(silent=True)
+    name = data.get('product_name') if isinstance(data, dict) else None
+    plan = PURCHASE_PLANS.get(name) if isinstance(name, str) else None
+    if not plan or 'price_cents' not in plan:
+        return jsonify(message='产品不存在或暂不支持购买'), 400
+    amount = plan['price_cents']
+    key, webhook_secret = stripe_settings()
+    if (not key.startswith(('sk_test_', 'sk_live_')) or not webhook_secret.startswith('whsec_')
+            or current_app.secret_key in (None, 'your-secret-key-change-this')):
+        return jsonify(message='Stripe 付款尚未配置，请联系管理员'), 503
 
     try:
-        price = float(price)
-        if not math.isfinite(price) or price < 0:
-            raise ValueError
-    except (ValueError, TypeError, OverflowError):
-        return jsonify(success=False, message='产品价格无效'), 400
-
-    plan = PURCHASE_PLANS[product_name]
-    try:
+        base = public_url()
         if not lock_active_user(user_id):
-            return jsonify(success=False, message='用户不存在，请重新登录'), 401
-        if not plan['allow_repeat'] and Order.query.filter(
-            Order.user_id == user_id, Order.product_name == product_name,
-            Order.status.in_(('completed', 'cancelled'))
-        ).first() is not None:
             db.session.rollback()
-            return jsonify(success=False, message='该产品仅可购买一次'), 400
-        apply_purchase_plan(user, product_name)
-        order = Order(
-            user_id=user_id,
-            product_name=product_name,
-            price=price,
-            status='completed'
-        )
-        db.session.add(order)
+            return jsonify(message='请先登录'), 401
+        now = int(time.time())
+        payment = (StripePayment.query.join(Order)
+                   .filter(Order.user_id == user_id, Order.product_name == name,
+                           Order.status == 'awaiting_payment', Order.price == amount / 100,
+                           StripePayment.expires_at > now)
+                   .order_by(Order.id.desc()).first())
+        if payment is None:
+            order = Order(user_id=user_id, product_name=name, price=amount / 100, status='awaiting_payment')
+            db.session.add(order)
+            db.session.flush()
+            payment = StripePayment(id=secrets.token_hex(16), order_id=order.id, expires_at=now + 86400)
+            db.session.add(payment)
+        reference, url = payment.id, payment.checkout_url
         db.session.commit()
-        return jsonify({
-            'success': True,
-            'message': '购买成功，套餐已开通',
-            'order_id': order.id
-        }), 200
-    except PanelError as exc:
+
+        if url is None:
+            checkout = create_checkout(
+                key, reference=reference, name=name, amount=amount,
+                success_url=base + url_for('purchase', payment=reference),
+                cancel_url=base + url_for('purchase'),
+            )
+            url = checkout_url(checkout.get('url'))
+            if (not isinstance(checkout.get('id'), str) or type(checkout.get('expires_at')) is not int
+                    or checkout.get('livemode') is not key.startswith('sk_live_')):
+                raise ValueError('Stripe Checkout 响应无效')
+            if not lock_active_user(user_id):
+                db.session.rollback()
+                return jsonify(message='请先登录'), 401
+            payment = db.session.get(StripePayment, reference)
+            if payment is None:
+                db.session.rollback()
+                return jsonify(message='订单已失效'), 409
+            payment.checkout_session_id = checkout['id']
+            payment.checkout_url = url
+            payment.expires_at = checkout['expires_at']
+            db.session.commit()
+        response = jsonify(payment_id=reference, checkout_url=url, qr=checkout_qr(url))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except (stripe.StripeError, SQLAlchemyError, SubscriptionError, ValueError) as exc:
         db.session.rollback()
-        app.logger.error('开通套餐失败：%s', exc)
-        return jsonify({
-            'success': False,
-            'message': '套餐开通失败，请稍后重试'
-        }), 503
+        current_app.logger.warning('创建 Stripe 付款失败：error_type=%s', type(exc).__name__)
+        return jsonify(message='暂时无法创建付款二维码，请稍后重试'), 502
+
+
+@app.route('/api/purchase/status/<payment_id>')
+def purchase_status(payment_id):
+    user_id = session.get('user_id')
+    if user_id is None:
+        return jsonify(message='请先登录'), 401
+    payment = db.session.get(StripePayment, payment_id)
+    if payment is None or payment.order.user_id != user_id:
+        return jsonify(message='付款订单不存在'), 404
+    status = payment.order.status
+    if status == 'awaiting_payment' and payment.expires_at <= time.time():
+        status = 'expired'
+    elif status == 'payment_processing' and (datetime.utcnow() - payment.order.created_at).total_seconds() > 120:
+        status = 'payment_review'
+    response = jsonify(status=status)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/stripe/webhook', methods=['POST'])
+def stripe_webhook():
+    key, webhook_secret = stripe_settings()
+    if not key.startswith(('sk_test_', 'sk_live_')) or not webhook_secret.startswith('whsec_'):
+        return '', 503
+    try:
+        event = stripe.Webhook.construct_event(request.get_data(), request.headers.get('Stripe-Signature', ''),
+                                               webhook_secret)
+    except (ValueError, stripe.SignatureVerificationError):
+        return '', 400
+    if event['type'] not in ('checkout.session.completed', 'checkout.session.async_payment_succeeded'):
+        return '', 200
+    checkout = event['data']['object']
+    reference = checkout.get('client_reference_id')
+    if checkout.get('payment_status') != 'paid':
+        return '', 200
+    if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
+        return '', 200
+    if (event.get('livemode') is not key.startswith('sk_live_')
+            or checkout.get('mode') != 'payment' or checkout.get('currency') != 'cny'
+            or not isinstance(checkout.get('id'), str)):
+        return '', 400
+
+    try:
+        payment = db.session.get(StripePayment, reference)
+        if payment is None:
+            current_app.logger.warning('找不到已付款的 Stripe 订单：reference=%s', reference)
+            return '', 200
+        user_id = payment.order.user_id
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            current_app.logger.warning('已付款的 Stripe 订单账号已删除：reference=%s', reference)
+            return '', 200
+        # Reload after the lock so duplicate webhook deliveries cannot both claim this order.
+        db.session.expire_all()
+        payment = db.session.get(StripePayment, reference)
+        if payment is None:
+            db.session.rollback()
+            return '', 200
+        order = payment.order
+        if (type(checkout.get('amount_total')) is not int
+                or checkout['amount_total'] != round(order.price * 100)
+                or (payment.checkout_session_id and payment.checkout_session_id != checkout.get('id'))):
+            db.session.rollback()
+            return '', 400
+        if order.status != 'awaiting_payment':
+            db.session.rollback()
+            return '', 200
+        payment.checkout_session_id = checkout['id']
+        order_id, name = order.id, order.product_name
+        order.status = 'payment_processing'
+        order.created_at = datetime.utcnow()
+        db.session.commit()
+
+        # Claim durably before contacting 3x-ui. An ambiguous panel failure must not renew twice.
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            current_app.logger.warning('Stripe 订单开通前账号已删除：reference=%s', reference)
+            return '', 200
+        user = db.session.get(User, user_id)
+        order = db.session.get(Order, order_id)
+        try:
+            apply_purchase_plan(user, name)
+        except PanelError as exc:
+            current_app.logger.error('Stripe 已收款但套餐开通待核对：order_id=%s error_type=%s',
+                                     order_id, type(exc).__name__)
+            order.status = 'payment_review'
+        else:
+            order.status = 'completed'
+            order.created_at = datetime.utcnow()
+        db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        app.logger.exception('购买订单保存失败')
-        return jsonify({
-            'success': False,
-            'message': '购买失败，请稍后重试'
-        }), 500
+        current_app.logger.exception('处理 Stripe 订单失败：reference=%s', reference)
+        return '', 500
+    return '', 200
+
 
 def format_bytes(size_bytes):
     if size_bytes <= 0:
