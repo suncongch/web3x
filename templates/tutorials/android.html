@@ -1,8 +1,25 @@
 {% extends "tutorials/guide.html" %}
 
+{% block extra_css %}
+{{ super() }}
+<style>
+    .android-install-note {
+        margin-top: 16px;
+        padding: 14px 16px;
+        border-left: 4px solid #b7791f;
+        border-radius: 6px;
+        background: #fffaf0;
+    }
+</style>
+{% endblock %}
+
 {% block guide_content %}
     <h1>{% call editable_text('title', '教程标题') %}{{ guide_title }}{% endcall %}</h1>
     <p>{% call editable_text('intro-p-2', '段落') %}在安卓设备上导入 FlClash 订阅、选择节点并启动连接。{% endcall %}</p>
+    <aside class="android-install-note" aria-labelledby="android-install-note-title">
+        <strong id="android-install-note-title">安装前提示</strong>
+        <p>{% call editable_text('intro-install-note', '安装前提示') %}华为及搭载鸿蒙系统的手机，建议在安装 FlClash 前开启飞行模式，并确认移动数据和 Wi‑Fi 都已关闭。其他品牌手机如果因风险提示无法安装，也可以尝试同样的方法。安装完成后，关闭飞行模式并恢复网络，再导入订阅。{% endcall %}</p>
+    </aside>
     <nav aria-label="教程目录">
         <ul>
             <li><a href="#subscription">导入订阅</a></li>
