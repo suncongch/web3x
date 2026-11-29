@@ -16,7 +16,22 @@
         <p {% if category == 'error' %}class="error" role="alert"{% else %}role="status"{% endif %}>{{ message }}</p>
         {% endfor %}
     {% endwith %}
+    <details class="ticket-notification-settings">
+        <summary>工单邮件提醒设置</summary>
+        <form method="post" action="{{ url_for('admin_update_ticket_notification_settings') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="ticket-notification-recipient">管理员收件邮箱</label>
+            <input id="ticket-notification-recipient" type="email" name="recipient"
+                   maxlength="254" value="{{ staff_recipient }}" autocomplete="email"
+                   aria-describedby="ticket-notification-info">
+            <p id="ticket-notification-info">留空并保存可关闭用户工单的邮件提醒。</p>
+            <button type="submit">保存提醒设置</button>
+        </form>
+    </details>
     <style>
+        .ticket-notification-settings { margin-bottom: 20px; }
+        .ticket-notification-settings summary { cursor: pointer; color: #5145bb; }
+        .ticket-notification-settings form { max-width: 540px; }
         .layout { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
         .ticket-list { border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; background: #fff; max-height: 680px; overflow-y: auto; }
         .ticket-link { display: block; padding: 12px; border-bottom: 1px solid #edf2f7; text-decoration: none; color: #2d3748; }

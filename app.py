@@ -652,7 +652,49 @@ def admin_tickets():
         selected = tickets[0]
     return render_template('admin_tickets.html', tickets=tickets, selected_ticket=selected,
                            csrf_token=admin_csrf_token(), status_labels=TICKET_STATUS_LABELS,
-                           status_options=TICKET_STATUSES)
+                           status_options=TICKET_STATUSES, staff_recipient=support_staff_recipient())
+
+
+SUPPORT_STAFF_RECIPIENT_KEY = 'support_staff_recipient'
+
+
+def support_staff_recipient():
+    setting = db.session.get(AppSetting, SUPPORT_STAFF_RECIPIENT_KEY)
+    if setting is not None:
+        return setting.value
+    return os.environ.get('GMAIL_SMTP_ADMIN_RECIPIENT', '').strip()
+
+
+@app.route('/admin/tickets/notification-settings', methods=['POST'])
+def admin_update_ticket_notification_settings():
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    verify_admin_csrf()
+    recipient = request.form.get('recipient', '').strip()
+    if recipient:
+        try:
+            if len(recipient) > 254 or '@' not in recipient:
+                raise ValueError
+            Address(addr_spec=recipient)
+        except (ValueError, MessageError):
+            flash('请输入有效的提醒邮箱地址。', 'error')
+            return redirect(url_for('admin_tickets'))
+
+    setting = db.session.get(AppSetting, SUPPORT_STAFF_RECIPIENT_KEY)
+    if setting is None:
+        db.session.add(AppSetting(key=SUPPORT_STAFF_RECIPIENT_KEY, value=recipient))
+    else:
+        setting.value = recipient
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存工单提醒邮箱失败')
+        flash('工单提醒邮箱保存失败，请重试。', 'error')
+    else:
+        flash('工单提醒邮箱已更新。' if recipient else '工单邮件提醒已关闭。', 'success')
+    return redirect(url_for('admin_tickets'))
 
 
 @app.route('/admin/tickets/<int:ticket_id>', methods=['POST'])
@@ -722,7 +764,7 @@ def notify_support_reply(ticket):
 
 
 def notify_support_staff(ticket):
-    recipient = os.environ.get('GMAIL_SMTP_ADMIN_RECIPIENT', '').strip()
+    recipient = support_staff_recipient()
     return send_support_notification(
         recipient, 'Web3X 有新的工单消息',
         '有用户发送了新的工单消息。请登录管理员后台查看工单。',
