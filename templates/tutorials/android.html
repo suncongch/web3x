@@ -55,7 +55,8 @@
         <h2>{% call editable_text('nodes-h2-1', '章节标题') %}2. 设置 IPv6 和选择节点{% endcall %}</h2>
         <ol>
             <li>{% call editable_text('nodes-li-2', '操作步骤') %}如果订阅提供 IPv6 节点且当前网络支持 IPv6，在「工具 → 基本配置」中开启 IPv6。{% endcall %}</li>
-            <li>{% call editable_text('nodes-li-3', '操作步骤') %}进入「代理」，点右下角的测速按钮。在「节点选择」中选一个有延迟数值、延迟较低的节点。{% endcall %}</li>
+            <li>{% call editable_text('nodes-li-3', '操作步骤') %}进入「代理 → 节点选择」，默认保持「自动选择」，客户端会自动切换节点。{% endcall %}</li>
+            <li>{% call editable_text('nodes-li-4', '操作步骤') %}仅在需要特定地区的网络时手动选节点。先点右下角的测速按钮，等延迟结果出来，再从所需地区选择显示绿色延迟数字（ms）的节点。{% endcall %}</li>
         </ol>
         <div class="guide-images">
             {{ screenshot('open-tools', '在底部打开「工具」') }}
@@ -64,10 +65,10 @@
             {{ screenshot('ipv6', '网络和订阅支持时开启 IPv6') }}
             {{ screenshot('settings-back', '返回「工具」页面') }}
             {{ screenshot('open-proxy', '从底部进入「代理」') }}
-            {{ screenshot('proxy-list', '查看代理节点列表') }}
-            {{ screenshot('test-nodes', '在代理列表中测速') }}
-            {{ screenshot('compare-nodes', '对比测速结果中的延迟') }}
-            {{ screenshot('select-node', '选择一个延迟较低的节点') }}
+            {{ screenshot('proxy-list', '在「节点选择」中保持默认的「自动选择」') }}
+            {{ screenshot('test-nodes', '需要手动选地区时，先点右下角的测速按钮') }}
+            {{ screenshot('compare-nodes', '绿色数字表示该节点通过连通性测试') }}
+            {{ screenshot('select-node', '从所需地区选择带绿色延迟数字的节点') }}
         </div>
     </section>
 
