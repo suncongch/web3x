@@ -1,7 +1,6 @@
 from markupsafe import Markup
 from flask import (Flask, Response, abort, current_app, g, render_template, request,
                    redirect, url_for, session, jsonify, flash, send_file)
-from werkzeug.exceptions import NotFound
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -180,8 +179,9 @@ with app.app_context(), db.engine.begin() as connection:
 
 
 def current_product(user_id):
-    return (Order.query.filter_by(user_id=user_id, status='completed')
-            .order_by(Order.id.desc()).first())
+    latest = (Order.query.filter(Order.user_id == user_id, Order.status.in_(('completed', 'cancelled')))
+              .order_by(Order.id.desc()).first())
+    return latest if latest is not None and latest.status == 'completed' else None
 
 
 DEFAULT_INBOUNDS_KEY = 'default_inbounds'
@@ -1027,6 +1027,7 @@ def home():
         username=session.get('username'),
         current_order=order,
         usage_info=usage_info,
+        subscription_csrf=session.setdefault('subscription_csrf', secrets.token_urlsafe(32)),
     )
 
 
@@ -1046,13 +1047,6 @@ def subscription_links():
         app.logger.error('订阅链接配置无效：PUBLIC_BASE_URL')
         return jsonify(error='订阅服务尚未配置，请联系管理员'), 503
     try:
-        order = Order.query.filter_by(
-            user_id=user.id,
-            status='completed'
-        ).first_or_404()
-    except NotFound:
-        return jsonify(error='尚未购买订单，请购买'), 503
-    try:
         panel_subscription_base('clash')
         panel_subscription_base('shadowrocket')
         if user.can_use_external_nodes:
@@ -1060,18 +1054,21 @@ def subscription_links():
     except SubscriptionError as exc:
         app.logger.error('订阅源配置无效：%s', exc)
         return jsonify(error='订阅服务配置无效，请联系管理员'), 503
-    token = db.session.get(SubscriptionToken, user.id)
-    if token is None:
-        token = SubscriptionToken(user_id=user.id, token=secrets.token_urlsafe(32))
-        db.session.add(token)
-        try:
-            db.session.commit()
-        except IntegrityError:
+    try:
+        if not lock_active_user(user.id):
+            return jsonify(error='用户不存在，请重新登录'), 401
+        if current_product(user.id) is None:
             db.session.rollback()
-            token = db.session.get(SubscriptionToken, user.id)
-            if token is None:
-                app.logger.exception('创建订阅链接失败')
-                return jsonify(error='创建订阅链接失败，请稍后重试'), 500
+            return jsonify(error='当前没有可用订阅，请先购买套餐'), 409
+        token = db.session.get(SubscriptionToken, user.id)
+        if token is None:
+            token = SubscriptionToken(user_id=user.id, token=secrets.token_urlsafe(32))
+            db.session.add(token)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('创建订阅链接失败')
+        return jsonify(error='创建订阅链接失败，请稍后重试'), 500
     clash = base + url_for('subscription_content', kind='clash', token=token.token)
     shadow = base + url_for('subscription_content', kind='shadowrocket', token=token.token)
     response = jsonify(clash=clash, shadowrocket=shadow,
@@ -1079,6 +1076,54 @@ def subscription_links():
                        flclash_import='clash://install-config?url=' + quote(clash, safe=''))
     response.headers['Cache-Control'] = 'no-store'
     return response
+
+
+@app.route('/api/subscription/<any(cancel,reset):action>', methods=['POST'])
+def change_subscription(action):
+    user_id = session.get('user_id')
+    if user_id is None:
+        return jsonify(error='请先登录'), 401
+    if not current_app.secret_key or current_app.secret_key == 'your-secret-key-change-this':
+        return jsonify(error='订阅服务安全配置未完成，请联系管理员'), 503
+    expected = session.get('subscription_csrf')
+    supplied = request.headers.get('X-CSRF-Token', '')
+    if not isinstance(expected, str) or not expected or not secrets.compare_digest(expected.encode(), supplied.encode()):
+        return jsonify(error='请求验证失败，请刷新页面后重试'), 400
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or type(payload.get('order_id')) is not int:
+        return jsonify(error='订单信息无效，请刷新页面后重试'), 400
+
+    try:
+        if not lock_active_user(user_id):
+            return jsonify(error='用户不存在，请重新登录'), 401
+        order = current_product(user_id)
+        if order is None or order.id != payload['order_id']:
+            db.session.rollback()
+            return jsonify(error='当前订阅已变更，请刷新页面后重试'), 409
+        token = db.session.get(SubscriptionToken, user_id)
+        if action == 'cancel':
+            user = db.session.get(User, user_id)
+            ThreeXUI().cancel_client_plan(user.username, user.email)
+            order.status = 'cancelled'
+            if token is not None:
+                db.session.delete(token)
+        else:
+            if token is None:
+                token = SubscriptionToken(user_id=user_id)
+                db.session.add(token)
+            token.token = secrets.token_urlsafe(32)
+        db.session.commit()
+    except PanelError as exc:
+        db.session.rollback()
+        current_app.logger.warning('取消订阅失败：user_id=%s error=%s', user_id, exc)
+        return jsonify(error='无法确认订阅已取消，请稍后重试或联系管理员'), 502
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存订阅变更失败：user_id=%s', user_id)
+        return jsonify(error='未能保存订阅变更，请稍后重试'), 500
+    if action == 'cancel':
+        flash('订阅已取消。', 'subscription-status')
+    return jsonify(success=True)
 
 
 @app.route('/subscription/<kind>/<token>')
@@ -1462,8 +1507,9 @@ def api_purchase():
     try:
         if not lock_active_user(user_id):
             return jsonify(success=False, message='用户不存在，请重新登录'), 401
-        if not plan['allow_repeat'] and Order.query.filter_by(
-            user_id=user_id, product_name=product_name, status='completed'
+        if not plan['allow_repeat'] and Order.query.filter(
+            Order.user_id == user_id, Order.product_name == product_name,
+            Order.status.in_(('completed', 'cancelled'))
         ).first() is not None:
             db.session.rollback()
             return jsonify(success=False, message='该产品仅可购买一次'), 400

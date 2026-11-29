@@ -247,6 +247,30 @@ class ThreeXUI:
             raise PanelRequestError('3x-ui 客户端流量信息无效')
         return result
 
+    def cancel_client_plan(self, username, email):
+        self.login()
+        client = self.find_client(username, email)
+        if client is None:
+            return
+
+        now_ms = int(time.time() * 1000)
+        expiry = client.get('expiryTime')
+        if type(expiry) is not int:
+            raise PanelRequestError('3x-ui 客户端到期时间无效')
+        if client.get('enable') is False and 0 < expiry <= now_ms:
+            return
+
+        try:
+            self.request('/panel/api/clients/update/' + quote(email, safe=''),
+                         {'enable': False, 'expiryTime': min(expiry, now_ms) if expiry > 0 else now_ms})
+        except PanelRequestError:
+            updated = self.find_client(username, email)
+            if updated is not None and not (
+                updated.get('enable') is False
+                and type(updated.get('expiryTime')) is int and 0 < updated['expiryTime'] <= now_ms
+            ):
+                raise
+
     def ensure_client_plan(self, username, email, *, activate_total_gb, extend_days,
                            allowed_inbound_ids=None):
         if type(activate_total_gb) is not int or activate_total_gb <= 0:

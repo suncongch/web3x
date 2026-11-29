@@ -101,6 +101,18 @@
         outline-offset: 2px;
     }
 
+    .subscription-actions button:disabled { opacity: .6; cursor: default; }
+    .subscription-confirm {
+        margin: auto;
+        max-width: min(420px, calc(100% - 32px));
+        padding: 24px;
+        border: 0;
+        border-radius: 10px;
+        color: #2d3748;
+    }
+    .subscription-confirm::backdrop { background: rgb(15 23 42 / 65%); }
+    .subscription-confirm p { margin-top: 10px; line-height: 1.6; }
+
     #subscription-links a {
         overflow-wrap: anywhere;
     }
@@ -135,10 +147,11 @@
     <p>生成适用于 FlClash 和 Shadowrocket 的自动更新订阅链接。链接包含访问凭据，请勿分享。</p>
     <div class="subscription-actions">
         <button type="button" id="view-subscription">查看订阅</button>
-        <button type="button" data-subscription-action="续订">续订</button>
-        <button type="button" data-subscription-action="取消订阅">取消订阅</button>
+        <a href="{{ url_for('purchase') }}">续订</a>
+        <button type="button" data-subscription-action="cancel" aria-haspopup="dialog"{% if not current_order %} disabled{% endif %}>取消订阅</button>
+        <button type="button" data-subscription-action="reset" aria-haspopup="dialog"{% if not current_order %} disabled{% endif %}>重置订阅链接</button>
     </div>
-    <p id="subscription-message" role="status" aria-live="polite"></p>
+    <p id="subscription-message" role="status" aria-live="polite">{{ get_flashed_messages(category_filter=['subscription-status'])|join(' ') }}</p>
     <div id="subscription-links" hidden>
         <p>FlClash：<a id="clash-link" rel="noreferrer"></a></p>
         <p>Shadowrocket：<a id="shadowrocket-link" rel="noreferrer"></a></p>
@@ -148,6 +161,16 @@
         </div>
     </div>
 </section>
+
+<dialog class="subscription-confirm" id="subscription-confirm" aria-labelledby="subscription-confirm-title"
+        aria-describedby="subscription-confirm-description">
+    <h2 id="subscription-confirm-title"></h2>
+    <p id="subscription-confirm-description"></p>
+    <form method="dialog" class="subscription-actions">
+        <button value="back" autofocus>返回</button>
+        <button value="confirm" id="subscription-confirm-button"></button>
+    </form>
+</dialog>
 
 <h2 style="margin-top: 40px; margin-bottom: 20px;">✨ 平台特性</h2>
 <div class="features">
@@ -178,35 +201,107 @@
 </div>
 <script>
     const subscriptionButton = document.getElementById('view-subscription');
-    subscriptionButton.addEventListener('click', async function() {
-        subscriptionButton.disabled = true;
-        const message = document.getElementById('subscription-message');
-        message.textContent = '正在获取订阅链接...';
+    const subscriptionActions = document.querySelectorAll('[data-subscription-action]');
+    const subscriptionMessage = document.getElementById('subscription-message');
+    const subscriptionLinks = document.getElementById('subscription-links');
+    const subscriptionDialog = document.getElementById('subscription-confirm');
+    const orderId = {{ (current_order.id if current_order else none)|tojson }};
+    const actionSettings = {
+        cancel: {
+            url: {{ url_for('change_subscription', action='cancel')|tojson }},
+            title: '确认取消订阅吗？',
+            description: '取消后，当前订阅立即作废，且无法退款。',
+            confirm: '确认取消订阅',
+        },
+        reset: {
+            url: {{ url_for('change_subscription', action='reset')|tojson }},
+            title: '确认重置订阅链接吗？',
+            description: '如果链接被盗用，可以重置链接。重置后旧链接立即失效，需要在 FlClash 或 Shadowrocket 中重新添加新链接。',
+            confirm: '确认重置链接',
+        },
+    };
+    let selectedAction;
+
+    function setSubscriptionBusy(busy) {
+        subscriptionButton.disabled = busy;
+        for (const button of subscriptionActions) {
+            button.disabled = busy || orderId === null;
+        }
+    }
+
+    async function loadSubscriptionLinks(successMessage) {
+        const response = await fetch({{ url_for('subscription_links')|tojson }}, {method: 'POST'});
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.error || '获取订阅链接失败');
+        }
+        const clash = document.getElementById('clash-link');
+        const shadowrocket = document.getElementById('shadowrocket-link');
+        clash.href = clash.textContent = data.clash;
+        shadowrocket.href = shadowrocket.textContent = data.shadowrocket;
+        document.getElementById('flclash-import').href = data.flclash_import;
+        document.getElementById('shadowrocket-import').href = data.shadowrocket_import;
+        subscriptionLinks.hidden = false;
+        subscriptionMessage.textContent = successMessage;
+    }
+
+    subscriptionButton.addEventListener('click', async () => {
+        setSubscriptionBusy(true);
+        subscriptionMessage.textContent = '正在获取订阅链接…';
         try {
-            const response = await fetch('{{ url_for("subscription_links") }}', {method: 'POST'});
-            const data = await response.json();
-            if (!response.ok) {
-                throw new Error(data.error || '获取订阅链接失败');
-            }
-            const clash = document.getElementById('clash-link');
-            const shadowrocket = document.getElementById('shadowrocket-link');
-            clash.href = clash.textContent = data.clash;
-            shadowrocket.href = shadowrocket.textContent = data.shadowrocket;
-            document.getElementById('flclash-import').href = data.flclash_import;
-            document.getElementById('shadowrocket-import').href = data.shadowrocket_import;
-            document.getElementById('subscription-links').hidden = false;
-            message.textContent = '请复制订阅链接到对应客户端，或直接在 FlClash、Shadowrocket 中打开。';
+            await loadSubscriptionLinks('请复制订阅链接到对应客户端，或直接在软件中打开。');
         } catch (error) {
-            message.textContent = error.message || '获取订阅链接失败，请稍后重试。';
+            subscriptionMessage.textContent = error.message || '获取订阅链接失败，请稍后重试。';
         } finally {
-            subscriptionButton.disabled = false;
+            setSubscriptionBusy(false);
         }
     });
-    document.querySelectorAll('[data-subscription-action]').forEach(function(button) {
-        button.addEventListener('click', function() {
-            document.getElementById('subscription-message').textContent =
-                button.dataset.subscriptionAction + '功能尚未开放，未进行任何操作。';
+
+    for (const button of subscriptionActions) {
+        button.addEventListener('click', () => {
+            selectedAction = button.dataset.subscriptionAction;
+            const settings = actionSettings[selectedAction];
+            subscriptionDialog.returnValue = '';
+            document.getElementById('subscription-confirm-title').textContent = settings.title;
+            document.getElementById('subscription-confirm-description').textContent = settings.description;
+            document.getElementById('subscription-confirm-button').textContent = settings.confirm;
+            subscriptionDialog.showModal();
         });
+    }
+
+    subscriptionDialog.addEventListener('close', async () => {
+        if (subscriptionDialog.returnValue !== 'confirm') return;
+        const action = selectedAction;
+        setSubscriptionBusy(true);
+        subscriptionMessage.textContent = '正在处理…';
+        try {
+            const response = await fetch(actionSettings[action].url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': {{ subscription_csrf|tojson }},
+                },
+                body: JSON.stringify({order_id: orderId}),
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+                throw new Error(result.error || '订阅操作失败');
+            }
+            subscriptionLinks.hidden = true;
+            if (action === 'cancel') {
+                window.location.reload();
+                return;
+            }
+            try {
+                await loadSubscriptionLinks('订阅链接已重置，请将新链接重新添加到客户端。');
+            } catch {
+                subscriptionMessage.textContent = '旧链接已失效，请点击「查看订阅」获取新链接。';
+            }
+        } catch (error) {
+            subscriptionMessage.textContent = error.message || '操作失败，请稍后重试。';
+        } finally {
+            setSubscriptionBusy(false);
+        }
     });
 </script>
 {% endblock %}
