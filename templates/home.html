@@ -55,6 +55,7 @@
     }
 
 
+    .getting-started,
     .subscription-management {
         background: #f7fafc;
         border: 1px solid #e2e8f0;
@@ -63,6 +64,7 @@
         margin-bottom: 30px;
     }
 
+    .getting-started p,
     .subscription-management p {
         color: #4a5568;
         margin-top: 10px;
@@ -119,6 +121,14 @@
 </div>
 
 {% include "_current_product.html" %}
+
+<section class="getting-started" aria-labelledby="getting-started-heading">
+    <h2 id="getting-started-heading">📚 首次使用</h2>
+    <p>前往教程页选择 Android、Windows、Mac 或 iOS，按步骤安装客户端、导入订阅并测试连接。</p>
+    <div class="subscription-actions">
+        <a href="{{ url_for('tutorial') }}">查看使用教程</a>
+    </div>
+</section>
 
 <section class="subscription-management" aria-labelledby="subscription-heading">
     <h2 id="subscription-heading">📋 订阅管理</h2>

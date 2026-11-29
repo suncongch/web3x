@@ -160,6 +160,8 @@
     }
 
     .success-button {
+        display: inline-block;
+        text-decoration: none;
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
         color: white;
         border: none;
@@ -293,7 +295,7 @@
             <p id="product-price"></p>
             <p style="color: #667eea; margin-top: 10px;">订单已提交，感谢您的购买！</p>
         </div>
-        <button class="success-button" onclick="closeSuccessModal()">继续购物</button>
+        <a class="success-button" id="purchase-return-home" href="{{ url_for('home') }}">返回主页</a>
     </div>
 </div>
 
@@ -361,6 +363,7 @@ function showSuccessModal(productName, price) {
     document.getElementById('product-name').innerText = '产品: ' + productName;
     document.getElementById('product-price').innerText = '金额: ¥' + price;
     document.getElementById('success-modal').classList.add('show');
+    document.getElementById('purchase-return-home').focus();
 }
 
 /**
