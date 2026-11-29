@@ -162,3 +162,56 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(notify().data, b'success')
         self.assertEqual(self.client.get(status_url).json['status'], 'test_completed')
         self.activate.assert_not_called()
+
+    def test_wechat_qr_and_signed_test_payment(self):
+        intent_id = 'pi_wechat_fixture'
+        intent = self.enterContext(patch('app.wechat_intent'))
+
+        def stripe_intent(key, *, reference, name, amount, intent_id=None):
+            return {
+                'id': 'pi_wechat_fixture', 'livemode': False, 'amount': amount, 'currency': 'cny',
+                'status': 'requires_action', 'payment_method_types': ['wechat_pay'],
+                'metadata': {'web3x_wechat_order': reference},
+                'next_action': {
+                    'type': 'wechat_pay_display_qr_code',
+                    'wechat_pay_display_qr_code': {'data': 'weixin://wxpay/bizpayurl?pr=test'},
+                },
+            }
+
+        intent.side_effect = stripe_intent
+
+        def start():
+            return self.client.post('/api/purchase/wechat', headers={'X-CSRF-Token': 'test-csrf'},
+                                    json={'product_name': 'Web 入门套件', 'price': 0.01})
+
+        first = start()
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json, start().json)
+        self.assertTrue(first.json['qr'].startswith('data:image/svg+xml;base64,'))
+        self.assertNotIn('checkout_url', first.json)
+        self.assertEqual(intent.call_args.kwargs['amount'], 900)
+        self.assertEqual(intent.call_args.kwargs['intent_id'], intent_id)
+        self.checkout.assert_not_called()
+        reference = first.json['payment_id']
+
+        def notify(received, transaction_id=intent_id):
+            body = json.dumps({
+                'id': 'evt_wechat_fixture', 'object': 'event', 'type': 'payment_intent.succeeded',
+                'livemode': False,
+                'data': {'object': {'id': transaction_id, 'object': 'payment_intent',
+                                    'metadata': {'web3x_wechat_order': reference},
+                                    'status': 'succeeded', 'currency': 'cny', 'livemode': False,
+                                    'payment_method_types': ['wechat_pay'],
+                                    'amount': received, 'amount_received': received}},
+            })
+            timestamp = int(time.time())
+            sig = hmac.new(SECRET.encode(), f'{timestamp}.{body}'.encode(), hashlib.sha256).hexdigest()
+            return self.client.post('/api/stripe/webhook', data=body, content_type='application/json',
+                                    headers={'Stripe-Signature': f't={timestamp},v1={sig}'})
+
+        self.assertEqual(notify(1).status_code, 400)
+        self.assertEqual(notify(900, 'pi_wrong').status_code, 400)
+        self.assertEqual(notify(900).status_code, 200)
+        self.assertEqual(notify(900).status_code, 200)
+        self.assertEqual(self.client.get(f'/api/purchase/status/{reference}').json['status'], 'test_completed')
+        self.activate.assert_not_called()

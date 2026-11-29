@@ -51,3 +51,37 @@ def payment_qr(url):
     output = BytesIO()
     qr.make_image().save(output)
     return 'data:image/svg+xml;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
+
+
+def wechat_intent(secret_key, *, reference, name, amount, intent_id=None):
+    client = stripe.StripeClient(secret_key, max_network_retries=1, http_client=stripe.RequestsClient(timeout=8))
+    if intent_id:
+        return client.v1.payment_intents.retrieve(intent_id)
+    return client.v1.payment_intents.create(
+        {
+            'amount': amount,
+            'currency': 'cny',
+            'description': name,
+            'payment_method_types': ['wechat_pay'],
+            'payment_method_data': {'type': 'wechat_pay'},
+            'payment_method_options': {'wechat_pay': {'client': 'web'}},
+            'metadata': {'web3x_wechat_order': reference},
+            'confirm': True,
+        },
+        options={'idempotency_key': f'web3x-wechat-{reference}'},
+    )
+
+
+def cancel_wechat_intent(secret_key, intent_id):
+    client = stripe.StripeClient(secret_key, max_network_retries=1, http_client=stripe.RequestsClient(timeout=8))
+    return client.v1.payment_intents.cancel(intent_id)
+
+
+def wechat_qr(intent):
+    action = intent.get('next_action') or {}
+    if action.get('type') != 'wechat_pay_display_qr_code':
+        raise ValueError('Stripe 未返回微信订单付款码')
+    code = (action.get('wechat_pay_display_qr_code') or {}).get('data')
+    if not isinstance(code, str) or not code or len(code) > 2048:
+        raise ValueError('Stripe 返回的微信订单付款码无效')
+    return payment_qr(code)

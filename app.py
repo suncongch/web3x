@@ -35,7 +35,8 @@ from urllib.parse import quote
 import requests
 import stripe
 from alipay_checkout import PAYMENT_TTL, alipay_settings, payment_fields, precreate_qr, valid_notification
-from stripe_checkout import checkout_qr, checkout_url, create_checkout, payment_qr
+from stripe_checkout import (cancel_wechat_intent, checkout_qr, checkout_url, create_checkout,
+                             payment_qr, wechat_intent, wechat_qr)
 
 env_path = Path(__file__).resolve().parent / '.env'
 load_dotenv(env_path)
@@ -88,6 +89,15 @@ class StripePayment(db.Model):
     order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True)
     checkout_session_id = db.Column(db.String(255), unique=True)
     checkout_url = db.Column(db.Text)
+    expires_at = db.Column(db.Integer, nullable=False)
+    order = db.relationship('Order')
+
+
+class WechatPayment(db.Model):
+    id = db.Column(db.String(32), primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True)
+    provider_transaction_id = db.Column(db.String(255), unique=True)
+    livemode = db.Column(db.Boolean, nullable=False)
     expires_at = db.Column(db.Integer, nullable=False)
     order = db.relationship('Order')
 
@@ -634,6 +644,7 @@ def erase_user_records(user):
     user_orders = db.select(Order.id).where(Order.user_id == user.id)
     StripePayment.query.filter(StripePayment.order_id.in_(user_orders)).delete(synchronize_session=False)
     AlipayPayment.query.filter(AlipayPayment.order_id.in_(user_orders)).delete(synchronize_session=False)
+    WechatPayment.query.filter(WechatPayment.order_id.in_(user_orders)).delete(synchronize_session=False)
     Order.query.filter_by(user_id=user.id).delete()
     SubscriptionToken.query.filter_by(user_id=user.id).delete()
     PasswordReset.query.filter_by(user_id=user.id).delete()
@@ -1730,10 +1741,15 @@ def api_purchase():
 
 @app.route('/api/purchase/alipay', methods=['POST'])
 def api_purchase_alipay():
-    return start_purchase(alipay=True)
+    return start_purchase(provider='alipay')
 
 
-def start_purchase(*, alipay=False):
+@app.route('/api/purchase/wechat', methods=['POST'])
+def api_purchase_wechat():
+    return start_purchase(provider='wechat')
+
+
+def start_purchase(*, provider='stripe'):
     user_id = session.get('user_id')
     if user_id is None:
         return jsonify(message='请先登录'), 401
@@ -1748,7 +1764,7 @@ def start_purchase(*, alipay=False):
     if not plan or 'price_cents' not in plan:
         return jsonify(message='产品不存在或暂不支持购买'), 400
     amount = plan['price_cents']
-    if alipay:
+    if provider == 'alipay':
         settings = alipay_settings()
         mobile = data.get('mobile')
         if type(mobile) is not bool:
@@ -1761,6 +1777,8 @@ def start_purchase(*, alipay=False):
     if (not key.startswith(('sk_test_', 'sk_live_')) or not webhook_secret.startswith('whsec_')
             or current_app.secret_key in (None, 'your-secret-key-change-this')):
         return jsonify(message='Stripe 付款尚未配置，请联系管理员'), 503
+    if provider == 'wechat':
+        return start_wechat_purchase(key, user_id, name, amount)
 
     try:
         base = public_url()
@@ -1810,6 +1828,69 @@ def start_purchase(*, alipay=False):
         db.session.rollback()
         current_app.logger.warning('创建 Stripe 付款失败：error_type=%s', type(exc).__name__)
         return jsonify(message='暂时无法创建付款二维码，请稍后重试'), 502
+
+
+def start_wechat_purchase(key, user_id, name, amount):
+    livemode = key.startswith('sk_live_')
+    try:
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            return jsonify(message='请先登录'), 401
+        now = int(time.time())
+        payment = (WechatPayment.query.join(Order)
+                   .filter(Order.user_id == user_id, Order.product_name == name,
+                           Order.status == 'awaiting_payment', Order.price == amount / 100,
+                           WechatPayment.livemode == livemode)
+                   .order_by(Order.id.desc()).first())
+        if payment is not None and payment.expires_at <= now and payment.provider_transaction_id:
+            intent = wechat_intent(key, reference=payment.id, name=name, amount=amount,
+                                   intent_id=payment.provider_transaction_id)
+            if intent.status in ('requires_action', 'requires_payment_method', 'requires_confirmation'):
+                intent = cancel_wechat_intent(key, intent.id)
+            if intent.status == 'canceled':
+                payment.order.status = 'payment_expired'
+                payment = None
+        if payment is None:
+            order = Order(user_id=user_id, product_name=name, price=amount / 100, status='awaiting_payment')
+            db.session.add(order)
+            db.session.flush()
+            payment = WechatPayment(id=secrets.token_hex(16), order_id=order.id,
+                                    livemode=livemode, expires_at=now + 1800)
+            db.session.add(payment)
+        reference, intent_id = payment.id, payment.provider_transaction_id
+        db.session.commit()
+
+        intent = wechat_intent(key, reference=reference, name=name, amount=amount, intent_id=intent_id)
+        if (not isinstance(intent.get('id'), str) or not intent['id'].startswith('pi_')
+                or intent.get('livemode') is not livemode or intent.get('payment_method_types') != ['wechat_pay']
+                or intent.get('currency') != 'cny' or intent.get('amount') != amount
+                or (intent.get('metadata') or {}).get('web3x_wechat_order') != reference
+                or (intent_id and intent['id'] != intent_id)):
+            raise ValueError('微信付款订单响应无效')
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            return jsonify(message='请先登录'), 401
+        payment = db.session.get(WechatPayment, reference)
+        if payment is None:
+            db.session.rollback()
+            return jsonify(message='订单已失效'), 409
+        payment.provider_transaction_id = intent['id']
+        if not intent_id:
+            payment.expires_at = now + 1800
+        if intent.get('status') in ('canceled', 'requires_payment_method') and payment.order.status == 'awaiting_payment':
+            payment.expires_at = now
+        db.session.commit()
+
+        qr = wechat_qr(intent) if intent.get('status') == 'requires_action' else None
+        if qr is None and intent.get('status') not in ('processing', 'succeeded'):
+            return jsonify(message='微信付款码已失效，请重新选择套餐'), 409
+        response = jsonify(payment_id=reference, qr=qr)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except (stripe.StripeError, SQLAlchemyError, ValueError) as exc:
+        db.session.rollback()
+        current_app.logger.warning('创建微信付款失败：error_type=%s', type(exc).__name__)
+        return jsonify(message='暂时无法创建微信付款码，请稍后重试'), 502
 
 
 def start_alipay_purchase(settings, user_id, name, amount, mobile):
@@ -1877,11 +1958,11 @@ def purchase_status(payment_id):
         return jsonify(message='请先登录'), 401
     payment = db.session.get(StripePayment, payment_id)
     if payment is None:
-        payment = db.session.get(AlipayPayment, payment_id)
+        payment = db.session.get(AlipayPayment, payment_id) or db.session.get(WechatPayment, payment_id)
     if payment is None or payment.order.user_id != user_id:
         return jsonify(message='付款订单不存在'), 404
     status = payment.order.status
-    if status == 'awaiting_payment' and payment.expires_at <= time.time():
+    if status == 'payment_expired' or (status == 'awaiting_payment' and payment.expires_at <= time.time()):
         status = 'expired'
     elif status == 'payment_processing' and (datetime.utcnow() - payment.order.created_at).total_seconds() > 120:
         status = 'payment_review'
@@ -1900,6 +1981,20 @@ def stripe_webhook():
                                                webhook_secret)
     except (ValueError, stripe.SignatureVerificationError):
         return '', 400
+    if event['type'] == 'payment_intent.succeeded':
+        intent = event['data']['object']
+        reference = (intent.get('metadata') or {}).get('web3x_wechat_order')
+        if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
+            return '', 200
+        livemode = key.startswith('sk_live_')
+        if (event.get('livemode') is not livemode or intent.get('livemode') is not livemode
+                or intent.get('status') != 'succeeded' or intent.get('currency') != 'cny'
+                or intent.get('payment_method_types') != ['wechat_pay']
+                or not isinstance(intent.get('id'), str) or not intent['id'].startswith('pi_')
+                or intent.get('amount_received') != intent.get('amount')):
+            return '', 400
+        return '', fulfill_paid_order(WechatPayment, reference, intent['id'], intent.get('amount_received'),
+                                      wechat_livemode=livemode)
     if event['type'] not in ('checkout.session.completed', 'checkout.session.async_payment_succeeded'):
         return '', 200
     checkout = event['data']['object']
@@ -1945,7 +2040,7 @@ def alipay_notify():
     return ('success' if result == 200 else 'failure'), result
 
 
-def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None):
+def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None, wechat_livemode=None):
     try:
         payment = db.session.get(model, reference)
         if payment is None:
@@ -1967,7 +2062,10 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None)
                 alipay.mode, alipay.app_id, alipay.seller_id):
             db.session.rollback()
             return 400
-        transaction_attr = 'provider_transaction_id' if alipay else 'checkout_session_id'
+        if model is WechatPayment and payment.livemode is not wechat_livemode:
+            db.session.rollback()
+            return 400
+        transaction_attr = 'checkout_session_id' if model is StripePayment else 'provider_transaction_id'
         recorded_transaction = getattr(payment, transaction_attr)
         if (type(amount) is not int or amount != round(order.price * 100)
                 or (recorded_transaction and recorded_transaction != transaction_id)):
@@ -1977,7 +2075,7 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None)
             db.session.rollback()
             return 200
         setattr(payment, transaction_attr, transaction_id)
-        if alipay and alipay.mode == 'sandbox':
+        if (alipay and alipay.mode == 'sandbox') or wechat_livemode is False:
             order.status = 'test_completed'
             db.session.commit()
             return 200

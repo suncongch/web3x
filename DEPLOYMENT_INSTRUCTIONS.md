@@ -308,3 +308,9 @@ ALIPAY_PUBLIC_KEY_FILE=/绝对路径/alipay-public.pem
 `PUBLIC_BASE_URL` 需是支付宝可访问的 HTTPS 站点。付款时会随订单提交异步通知地址 `/api/alipay/notify`。安装更新后的依赖并重启应用，购买页即显示「支付宝沙盒付款」。手机发起手机网站支付，电脑使用当面付预下单展示二维码。使用沙盒买家账号和沙盒支付宝客户端验证，沙盒测试成功时页面会显示测试结果。
 
 正式启用前，在支付宝开放平台签约「手机网站支付」以及获准用于本站的扫码支付产品，配置正式 App ID、卖家 PID 和对应的 RSA2 密钥，再设置 `ALIPAY_MODE=live`。
+
+## Stripe 微信扫码支付
+
+在 Stripe 中启用微信支付，并在现有 `/api/stripe/webhook` 事件目标中加入 `payment_intent.succeeded`。保留原有 Checkout 事件以处理已发出的旧付款链接。购买页根据当前套餐金额创建微信 PaymentIntent，直接显示 Stripe 返回的订单付款码。
+
+测试密钥生成 Stripe 模拟付款码。启用真实扫码前，需要在 Stripe 正式环境中开通微信支付、配置正式密钥及对应的 webhook 签名密钥，并验证正式 webhook 事件订阅。

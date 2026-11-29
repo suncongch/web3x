@@ -114,8 +114,6 @@
 
     .payment-dialog::backdrop { background: rgb(15 23 42 / 65%); }
     .payment-qr { display: block; width: min(260px, 100%); height: auto; margin: 12px auto; }
-    .payment-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
-    .payment-actions [hidden] { display: none; }
     .payment-close { padding: 8px 16px; margin-top: 16px; cursor: pointer; }
 
     .success-content {
@@ -209,7 +207,7 @@
 {% block content %}
 <h1 class="section-title">🛒 浏览产品</h1>
 {% if stripe_test_mode %}
-<p>Stripe 测试模式，付款仅用于测试，不会实际扣款。</p>
+<p>微信支付测试模式。付款码用于模拟支付，不会实际扣款或开通套餐。</p>
 {% endif %}
 {% if alipay_mode == 'sandbox' %}
 <p>支付宝沙盒测试不会实际扣款或开通套餐。</p>
@@ -237,7 +235,7 @@
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
                 <div class="product-price">¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }} 每月</div>
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">{% if alipay_mode %}Stripe 付款{% else %}立即购买{% endif %}</button>
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">微信扫码付款</button>
                 {% if alipay_mode %}
                 <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件" data-provider="alipay">支付宝{{ '沙盒' if alipay_mode == 'sandbox' else '' }}付款</button>
                 {% endif %}
@@ -252,7 +250,7 @@
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
                 <div class="product-price">¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }} 每季度</div>
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">{% if alipay_mode %}Stripe 付款{% else %}立即购买{% endif %}</button>
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">微信扫码付款</button>
                 {% if alipay_mode %}
                 <button class="buy-btn" type="button" data-purchase-plan="web 高级套件" data-provider="alipay">支付宝{{ '沙盒' if alipay_mode == 'sandbox' else '' }}付款</button>
                 {% endif %}
@@ -269,9 +267,6 @@
         <p class="success-message" id="payment-message" role="status" aria-live="polite"></p>
         <div id="checkout-details" hidden>
             <img class="payment-qr" id="payment-qr" alt="订单付款二维码">
-            <div class="payment-actions">
-                <a class="success-button" id="checkout-link" target="_blank" rel="noopener noreferrer">打开 Stripe 付款</a>
-            </div>
         </div>
         <div id="payment-complete" hidden>
             <a class="success-button" href="{{ url_for('home') }}">返回主页</a>
@@ -288,7 +283,7 @@
     const checkoutDetails = document.getElementById('checkout-details');
     const complete = document.getElementById('payment-complete');
     let activePayment = null;
-    let activeProvider = 'stripe';
+    let activeProvider = 'wechat';
     let timer;
     let displayVersion = 0;
 
@@ -313,7 +308,7 @@
             switch (data.status) {
                 case 'test_completed':
                     checkoutDetails.hidden = true;
-                    message.textContent = '支付宝沙盒测试付款成功。';
+                    message.textContent = '测试付款成功。';
                     break;
                 case 'completed':
                     checkoutDetails.hidden = true;
@@ -339,7 +334,8 @@
                     if (activeProvider === 'alipay') {
                         message.textContent = checkoutDetails.hidden ? '正在等待支付宝确认付款…' : '请打开支付宝扫一扫，扫描订单付款码。';
                     } else {
-                        message.textContent = checkoutDetails.hidden ? '正在等待 Stripe 确认付款…' : '请用手机相机扫描链接二维码，或直接打开 Stripe 付款页面，再选择可用的支付方式。';
+                        message.textContent = checkoutDetails.hidden ? '正在等待微信付款确认…' :
+                            {{ ('请用手机相机扫描二维码，打开 Stripe 的模拟付款页。' if stripe_test_mode else '请打开微信扫一扫，扫描订单付款码。')|tojson }};
                     }
             }
         } catch (error) {
@@ -359,10 +355,10 @@
                 || /Android|iPhone|iPad|iPod|Windows Phone/i.test(navigator.userAgent)
                 || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
             const version = showPaymentDialog('正在创建付款订单…');
-            activeProvider = alipay ? 'alipay' : 'stripe';
+            activeProvider = alipay ? 'alipay' : 'wechat';
             button.disabled = true;
             try {
-                const endpoint = alipay ? {{ url_for('api_purchase_alipay')|tojson }} : {{ url_for('api_purchase')|tojson }};
+                const endpoint = alipay ? {{ url_for('api_purchase_alipay')|tojson }} : {{ url_for('api_purchase_wechat')|tojson }};
                 const response = await fetch(endpoint, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', 'X-CSRF-Token': {{ purchase_csrf|tojson }}},
@@ -388,11 +384,10 @@
                     form.submit();
                     return;
                 }
-                document.getElementById('payment-qr').src = data.qr;
-                const checkoutLink = document.getElementById('checkout-link');
-                checkoutLink.hidden = alipay;
-                if (!alipay) checkoutLink.href = data.checkout_url;
-                checkoutDetails.hidden = false;
+                if (data.qr) {
+                    document.getElementById('payment-qr').src = data.qr;
+                    checkoutDetails.hidden = false;
+                }
                 activePayment = data.payment_id;
                 await checkPayment(activePayment, version);
             } catch (error) {
@@ -412,7 +407,7 @@
     });
     const returnParams = new URLSearchParams(location.search);
     const returnedPayment = returnParams.get('payment');
-    activeProvider = returnParams.get('provider') === 'alipay' ? 'alipay' : 'stripe';
+    activeProvider = returnParams.get('provider') === 'alipay' ? 'alipay' : 'wechat';
     if (returnedPayment && /^[0-9a-f]{32}$/.test(returnedPayment)) {
         const version = showPaymentDialog('正在查询付款状态…');
         activePayment = returnedPayment;
