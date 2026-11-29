@@ -43,9 +43,11 @@
             <li>{% call editable_text('subscription-li-4', '操作步骤') %}粘贴订阅链接并点「提交」。导入成功后，点配置卡片选中该配置。{% endcall %}</li>
         </ol>
         <div class="guide-images">
+            {{ screenshot('open-profiles', '从仪表盘底部进入「配置」') }}
             {{ screenshot('profiles', '进入「配置」并点右下角的加号') }}
             {{ screenshot('add-profile', '选择 URL 导入') }}
-            {{ screenshot('import-url', '粘贴订阅链接并提交') }}
+            {{ screenshot('import-url', '在 URL 输入框粘贴订阅链接，再点击「提交」') }}
+            {{ screenshot('select-profile', '点选刚导入的配置卡片') }}
         </div>
     </section>
 
@@ -56,8 +58,15 @@
             <li>{% call editable_text('nodes-li-3', '操作步骤') %}进入「代理」，点右下角的测速按钮。在「节点选择」中选一个有延迟数值、延迟较低的节点。{% endcall %}</li>
         </ol>
         <div class="guide-images">
-            {{ screenshot('ipv6', '基本配置中的 IPv6 开关') }}
+            {{ screenshot('open-tools', '在底部打开「工具」') }}
+            {{ screenshot('basic-settings', '进入「基本配置」') }}
+            {{ screenshot('ipv6-off', '找到 IPv6 开关') }}
+            {{ screenshot('ipv6', '网络和订阅支持时开启 IPv6') }}
+            {{ screenshot('settings-back', '返回「工具」页面') }}
+            {{ screenshot('open-proxy', '从底部进入「代理」') }}
+            {{ screenshot('proxy-list', '查看代理节点列表') }}
             {{ screenshot('test-nodes', '在代理列表中测速') }}
+            {{ screenshot('compare-nodes', '对比测速结果中的延迟') }}
             {{ screenshot('select-node', '选择一个延迟较低的节点') }}
         </div>
     </section>
@@ -69,6 +78,7 @@
             <li>{% call editable_text('connect-li-3', '操作步骤') %}按钮出现运行计时后，用浏览器打开网页测试连接。{% endcall %}</li>
         </ol>
         <div class="guide-images">
+            {{ screenshot('dashboard', '从底部返回「仪表盘」') }}
             {{ screenshot('start', '在仪表盘启动连接') }}
             {{ screenshot('running', '运行计时表示连接已启动') }}
         </div>
@@ -76,10 +86,13 @@
 
     <section id="refresh">
         <h2>{% call editable_text('refresh-h2-1', '章节标题') %}4. 更新配置{% endcall %}</h2>
-        <p>{% call editable_text('refresh-p-2', '段落') %}如果所有节点都不可用，回到「配置」，打开当前订阅卡片的菜单并选择「更新」。更新完成后，到「代理」页面重新测速。{% endcall %}</p>
+        <p>{% call editable_text('refresh-p-2', '段落') %}如果所有节点都不可用，回到「配置」，打开当前订阅卡片的菜单并选择「同步」。同步完成后，到「代理」页面重新测速。{% endcall %}</p>
         <div class="guide-images">
+            {{ screenshot('return-profiles', '回到「配置」页面') }}
             {{ screenshot('profile-menu', '打开当前订阅的配置菜单') }}
-            {{ screenshot('refresh-profile', '等待配置更新完成') }}
+            {{ screenshot('sync-profile', '点击菜单中的「同步」') }}
+            {{ screenshot('refresh-profile', '等待配置卡片上的同步进度结束') }}
+            {{ screenshot('profile-loading', '同步时配置卡片可能显示「加载中」') }}
         </div>
     </section>
 {% endblock %}
