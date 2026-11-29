@@ -1,3 +1,5 @@
+import base64
+import hmac
 import http.cookiejar
 import json
 import logging
@@ -246,6 +248,65 @@ class ThreeXUI:
                        for key in ('up', 'down'))):
             raise PanelRequestError('3x-ui 客户端流量信息无效')
         return result
+
+    def prepare_credential_rotation(self, username, email, seed):
+        self.login()
+        client = self.find_client(username, email)
+        if client is None:
+            raise PanelError('未找到当前订阅对应的 3x-ui 客户端')
+        inbound_ids = self.client_inbound_ids(client)
+        inbounds = [item for item in self.list_inbounds() if item['id'] in inbound_ids]
+        if not inbound_ids or len(inbounds) != len(inbound_ids):
+            raise PanelError('当前订阅的入站信息不完整')
+
+        fields = {
+            'vmess': ('id',), 'vless': ('id',), 'trojan': ('password',),
+            'shadowsocks': ('password',), 'hysteria': ('auth',),
+            'hysteria2': ('auth',), 'tuic': ('id', 'password'),
+        }
+        required = {'subId'}
+        ss_key_sizes = set()
+        for inbound in inbounds:
+            protocol = inbound.get('protocol')
+            if protocol not in fields:
+                raise PanelError('当前订阅包含不支持自动重置凭据的入站，请联系管理员')
+            required.update(fields[protocol])
+            if protocol == 'shadowsocks':
+                try:
+                    method = json.loads(inbound['settings'])['method']
+                    if not isinstance(method, str) or not method:
+                        raise ValueError
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise PanelRequestError('Shadowsocks 入站加密方式无效') from exc
+                if method.startswith('2022-blake3-'):
+                    ss_key_sizes.add(16 if method == '2022-blake3-aes-128-gcm' else 32)
+        if len(ss_key_sizes) > 1:
+            raise PanelError('当前订阅的 Shadowsocks 入站需要不同长度的密钥，请联系管理员')
+
+        # The same pending reset uses the same credentials on retries, including after a partial update.
+        credentials = {}
+        for field in sorted(required):
+            value = hmac.digest(seed.encode('ascii'), field.encode('ascii'), 'sha256')
+            if field in ('id', 'subId'):
+                credentials[field] = str(uuid.UUID(bytes=value[:16], version=4))
+            elif field == 'password' and ss_key_sizes:
+                credentials[field] = base64.b64encode(value[:next(iter(ss_key_sizes))]).decode('ascii')
+            else:
+                credentials[field] = value.hex()
+        return credentials, inbound_ids
+
+    def apply_credential_rotation(self, username, email, credentials, inbound_ids):
+        result = self.request('/panel/api/clients/update/' + quote(email, safe=''), credentials)
+        if isinstance(result, dict) and result.get('nodePending'):
+            raise PanelError('部分节点尚未同步新凭据，请稍后重试')
+        updated = self.get_client(email)
+        client = updated['client']
+        expected = {('uuid' if field == 'id' and 'uuid' in client else field): value
+                    for field, value in credentials.items()}
+        if (client.get('comment') != username
+                or self.client_inbound_ids(updated) != inbound_ids
+                or any(client.get(field) != value for field, value in expected.items())):
+            raise PanelRequestError('无法确认 3x-ui 节点凭据已全部更新')
 
     def cancel_client_plan(self, username, email):
         self.login()

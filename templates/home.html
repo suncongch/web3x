@@ -216,7 +216,7 @@
         reset: {
             url: {{ url_for('change_subscription', action='reset')|tojson }},
             title: '确认重置订阅链接吗？',
-            description: '如果链接被盗用，可以重置链接。重置后旧链接立即失效，需要在 FlClash 或 Shadowrocket 中重新添加新链接。',
+            description: '如果链接被盗用，可以重置订阅。旧链接和 3x-ui 节点凭据会更换，需要在 FlClash 或 Shadowrocket 中重新添加新链接。',
             confirm: '确认重置链接',
         },
     };
@@ -285,6 +285,7 @@
             });
             const result = await response.json();
             if (!response.ok || !result.success) {
+                if (result.reset_pending) subscriptionLinks.hidden = true;
                 throw new Error(result.error || '订阅操作失败');
             }
             subscriptionLinks.hidden = true;

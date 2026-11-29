@@ -156,6 +156,9 @@ class TicketMessageImage(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+SUBSCRIPTION_RESET_PREFIX = '!'
+
+
 class SubscriptionToken(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
     token = db.Column(db.String(64), unique=True, nullable=False)
@@ -1061,6 +1064,9 @@ def subscription_links():
             db.session.rollback()
             return jsonify(error='当前没有可用订阅，请先购买套餐'), 409
         token = db.session.get(SubscriptionToken, user.id)
+        if token is not None and token.token.startswith(SUBSCRIPTION_RESET_PREFIX):
+            db.session.rollback()
+            return jsonify(error='订阅正在重置，请完成重置后再获取新链接'), 409
         if token is None:
             token = SubscriptionToken(user_id=user.id, token=secrets.token_urlsafe(32))
             db.session.add(token)
@@ -1093,6 +1099,7 @@ def change_subscription(action):
     if not isinstance(payload, dict) or type(payload.get('order_id')) is not int:
         return jsonify(error='订单信息无效，请刷新页面后重试'), 400
 
+    reset_pending = False
     try:
         if not lock_active_user(user_id):
             return jsonify(error='用户不存在，请重新登录'), 401
@@ -1101,26 +1108,49 @@ def change_subscription(action):
             db.session.rollback()
             return jsonify(error='当前订阅已变更，请刷新页面后重试'), 409
         token = db.session.get(SubscriptionToken, user_id)
+        user = db.session.get(User, user_id)
+        username, email = user.username, user.email
+        panel = ThreeXUI()
         if action == 'cancel':
-            user = db.session.get(User, user_id)
-            ThreeXUI().cancel_client_plan(user.username, user.email)
+            panel.cancel_client_plan(username, email)
             order.status = 'cancelled'
             if token is not None:
                 db.session.delete(token)
         else:
+            reset_pending = token is not None and token.token.startswith(SUBSCRIPTION_RESET_PREFIX)
+            pending = token.token if reset_pending else SUBSCRIPTION_RESET_PREFIX + secrets.token_urlsafe(32)
+            credentials, inbound_ids = panel.prepare_credential_rotation(username, email, pending)
+
+            # Revoke the old URL before the panel can serve any new credentials.
             if token is None:
                 token = SubscriptionToken(user_id=user_id)
                 db.session.add(token)
+            token.token = pending
+            db.session.commit()
+            reset_pending = True
+
+            if not lock_active_user(user_id):
+                db.session.rollback()
+                return jsonify(error='用户不存在，请重新登录'), 401
+            order = current_product(user_id)
+            token = db.session.get(SubscriptionToken, user_id, populate_existing=True)
+            if order is None or order.id != payload['order_id'] or token is None or token.token != pending:
+                db.session.rollback()
+                return jsonify(error='当前订阅已变更，请刷新页面后重试'), 409
+            panel.apply_credential_rotation(username, email, credentials, inbound_ids)
             token.token = secrets.token_urlsafe(32)
         db.session.commit()
     except PanelError as exc:
         db.session.rollback()
-        current_app.logger.warning('取消订阅失败：user_id=%s error=%s', user_id, exc)
+        current_app.logger.warning('订阅变更失败：user_id=%s action=%s error=%s', user_id, action, exc)
+        if action == 'reset':
+            return jsonify(error=f'未能确认重置完成：{exc}。请稍后重试或联系管理员。',
+                           reset_pending=reset_pending), 502
         return jsonify(error='无法确认订阅已取消，请稍后重试或联系管理员'), 502
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('保存订阅变更失败：user_id=%s', user_id)
-        return jsonify(error='未能保存订阅变更，请稍后重试'), 500
+        return jsonify(error='未能保存订阅变更，请稍后重试', reset_pending=reset_pending), 500
     if action == 'cancel':
         flash('订阅已取消。', 'subscription-status')
     return jsonify(success=True)
@@ -1130,6 +1160,8 @@ def change_subscription(action):
 def subscription_content(kind, token):
     if kind not in ('clash', 'shadowrocket'):
         return Response('未知订阅类型', status=404)
+    if token.startswith(SUBSCRIPTION_RESET_PREFIX):
+        return Response('订阅链接无效', status=404, headers={'Cache-Control': 'no-store'})
     entry = SubscriptionToken.query.filter_by(token=token).first()
     user = db.session.get(User, entry.user_id) if entry else None
     if user is None or user.deleted_at is not None:
@@ -1145,6 +1177,10 @@ def subscription_content(kind, token):
         app.logger.error('生成订阅失败：%s', exc)
         return Response('订阅生成失败，请联系管理员', status=503,
                         headers={'Cache-Control': 'no-store'})
+    # A request that started before revocation must not return the rotated credentials.
+    db.session.rollback()
+    if SubscriptionToken.query.filter_by(token=token).first() is None:
+        return Response('订阅链接无效', status=404, headers={'Cache-Control': 'no-store'})
     if kind == 'clash':
         data = result.content.encode('utf-8')
         chunks = (data[offset:offset + 8192] for offset in range(0, len(data), 8192))
