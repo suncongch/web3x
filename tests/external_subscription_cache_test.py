@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from subscription import (EXTRA_SUB_CACHE_TTL, SubscriptionError,
                           _read_rule_cache, _write_rule_cache, build_subscription,
-                          cached_extra_subscription)
+                          cached_extra_subscription, parse_links)
 
 
 CLASH_SOURCE = '''proxies:
@@ -133,10 +133,6 @@ class ExternalSubscriptionCacheTest(unittest.TestCase):
         self.assertEqual(json.loads(self.cache_path.read_text(encoding='utf-8'))['nodes'],
                          ['vless://extra'])
 
-
-if __name__ == '__main__':
-    unittest.main()
-
     def test_shadowrocket_orders_fragment_and_vmess_names(self):
         vmess = 'vmess://' + base64.b64encode(json.dumps({'ps': '香港'}).encode()).decode()
         japan = 'vless://node#%E6%97%A5%E6%9C%AC'
@@ -155,3 +151,14 @@ if __name__ == '__main__':
                                         ranked_nodes=('US2', 'US'), blocked_nodes={'Japan'})
         self.assertEqual(base64.b64decode(result.content).decode().splitlines(),
                          ['vless://second#US2', 'vless://first#US'])
+
+    def test_shadowrocket_ignores_leading_status_metadata(self):
+        payload = 'STATUS=remaining:50GB,expires:30D\ntrojan://node#Japan\nanytls://node#US'
+        source = base64.b64encode(payload.encode()).decode()
+        self.assertEqual(parse_links(source), ['trojan://node#Japan', 'anytls://node#US'])
+        with self.assertRaises(SubscriptionError):
+            parse_links('trojan://node#Japan\ninvalid data')
+
+
+if __name__ == '__main__':
+    unittest.main()

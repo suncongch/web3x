@@ -452,6 +452,8 @@ def parse_links(text):
         except (binascii.Error, UnicodeError, ValueError) as exc:
             raise SubscriptionError('节点订阅格式无效') from exc
     links = [line.strip() for line in text.splitlines() if line.strip()]
+    if links and links[0].startswith('STATUS=') and '://' not in links[0]:
+        links = links[1:]
     if not links or any('://' not in link or any(c.isspace() for c in link) for link in links):
         raise SubscriptionError('节点订阅格式无效')
     return links
@@ -532,8 +534,15 @@ def inventory_nodes(panel, *, force=False):
         clients = []
         for client in panel.list_clients():
             sub_id = client.get('subId')
-            if client.get('enable', True):
-                clients.append((panel.client_inbound_ids(client), client['email'], sub_id))
+            if not client.get('enable', True) or client.get('inboundIds') is None:
+                continue
+            try:
+                ids = panel.client_inbound_ids(client)
+            except PanelError:
+                warnings.append('部分 3x-ui 客户端的入站数据无效。')
+                continue
+            if ids:
+                clients.append((ids, client['email'], sub_id))
         while uncovered and clients:
             ids, email, sub_id = max(clients, key=lambda client: len(client[0] & uncovered))
             if not ids & uncovered:
