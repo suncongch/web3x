@@ -384,6 +384,9 @@ def cached_rule_config(force=False):
             raise SubscriptionError(str(exc)) from exc
 
 
+USAGE_NODE_NAME = '📊 剩余流量｜⏳ 有效期'
+
+
 def node_identity(name, *, email=None):
     if email:
         parts = re.split(r'[-_| ]' + re.escape(email) + r'(?=[-_| ]|$)', name, flags=re.IGNORECASE)
@@ -391,7 +394,7 @@ def node_identity(name, *, email=None):
         name = re.sub(r'^' + re.escape(email) + r'[-_| ]', '', name, flags=re.IGNORECASE)
     name = name.strip()
     if re.fullmatch(r'📊\s*\d+(?:\.\d+)?\s*[KMGT]?I?B\s*[|｜]\s*⏳\s*\d+\s*D', name, re.IGNORECASE):
-        return '📊 剩余流量｜⏳ 有效期'
+        return USAGE_NODE_NAME
     return name
 
 

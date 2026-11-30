@@ -5,7 +5,7 @@ from unittest.mock import patch
 from flask import Flask
 
 from app import AppSetting, SubscriptionToken, User, app, db
-from subscription import SubscriptionResult
+from subscription import USAGE_NODE_NAME, SubscriptionResult
 
 
 class SubscriptionResponseTest(unittest.TestCase):
@@ -74,6 +74,20 @@ class SubscriptionResponseTest(unittest.TestCase):
         self.assertEqual(gzip.decompress(shadowrocket.data), b'vmess://node')
         self.assertTrue(build_subscription.call_args.kwargs['include_external_nodes'])
         self.assertEqual(build_subscription.call_args.kwargs['include_pattern'].pattern, '香港')
+
+
+    def test_clash_usage_is_hidden_until_enabled(self):
+        path = '/subscription/clash/test-sub-token'
+        fixture = SubscriptionResult('proxies: []', 1234000, 1, 2, 3)
+        with patch('app.build_subscription', return_value=fixture) as build, patch('app.ThreeXUI'):
+            self.assertNotIn('Subscription-Userinfo', self.client.get(path).headers)
+            self.assertIn(USAGE_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
+            db.session.add(AppSetting(key='flclash_show_usage', value='true'))
+            db.session.commit()
+            info = self.client.get(path).headers['Subscription-Userinfo']
+            self.assertIn('upload=1; download=2; total=3', info)
+            self.assertIn('expire=1234', info)
+            self.assertNotIn(USAGE_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
 
 
 if __name__ == '__main__':

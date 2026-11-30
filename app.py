@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from clash_config import INCLUDE_PATTERN, node_order_rank
 from three_xui import PanelError, ThreeXUI
-from subscription import (SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
+from subscription import (USAGE_NODE_NAME, SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
                           extra_urls, inventory_nodes, node_identity, panel_subscription_base, public_url)
 from urllib.parse import quote
 
@@ -356,6 +356,14 @@ def current_node_order():
     return tuple(line.strip().casefold() for line in saved_node_order().splitlines() if line.strip())
 
 
+FLCLASH_USAGE_SETTING = 'flclash_show_usage'
+
+
+def flclash_show_usage():
+    setting = db.session.get(AppSetting, FLCLASH_USAGE_SETTING)
+    return setting is not None and setting.value == 'true'
+
+
 def render_admin_users(filter_pattern=None, filter_error=None):
     setting = db.session.get(AppSetting, 'node_include_pattern')
     if filter_pattern is None:
@@ -364,7 +372,8 @@ def render_admin_users(filter_pattern=None, filter_error=None):
                                       User.can_use_external_nodes, User.can_purchase_without_payment)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
-                           filter_pattern=filter_pattern, filter_error=filter_error)
+                           filter_pattern=filter_pattern, filter_error=filter_error,
+                           show_flclash_usage=flclash_show_usage())
 
 
 def ticket_upload_dir():
@@ -607,6 +616,27 @@ def node_lists():
     blocked = frozenset(map(node_identity, data['blocked']))
     ranked = tuple(dict.fromkeys(node_identity(name) for name in data['ranked']))
     return tuple(name for name in ranked if name not in blocked), blocked
+
+
+@app.route('/admin/flclash-usage', methods=['POST'])
+def admin_update_flclash_usage():
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    verify_admin_csrf()
+    enabled = request.form.get('enabled')
+    if enabled not in (None, 'true'):
+        abort(400, '流量显示设置无效')
+    try:
+        db.session.merge(AppSetting(key=FLCLASH_USAGE_SETTING, value='true' if enabled else 'false'))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存 FlClash 流量显示设置失败')
+        flash('流量显示设置保存失败，请稍后重试。', 'error')
+    else:
+        flash('FlClash 流量显示设置已保存。', 'success')
+    return redirect(url_for('admin_users'))
 
 
 @app.route('/admin/node-order', methods=['GET', 'POST'])
@@ -1515,6 +1545,9 @@ def subscription_content(kind, token):
         filename = quote(clash_attachment_filename(), safe='') if kind == 'clash' else ''
         include_pattern = current_node_filter_pattern()
         ranked_nodes, blocked_nodes = node_lists()
+        show_usage = kind == 'clash' and flclash_show_usage()
+        if kind == 'clash' and not show_usage:
+            blocked_nodes |= {USAGE_NODE_NAME}
         result = build_subscription(ThreeXUI(), user.email, user.username, kind,
                                     include_external_nodes=user.can_use_external_nodes,
                                     include_pattern=include_pattern,
@@ -1534,11 +1567,12 @@ def subscription_content(kind, token):
         chunks = (data[offset:offset + 8192] for offset in range(0, len(data), 8192))
         response = Response(chunks, content_type='text/plain; charset=utf-8')
         response.headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + filename
-        userinfo = (f'upload={result.upload}; download={result.download}; total={result.total}; '
-                    'update=' + datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-        if result.expiry_ms > 0:
-            userinfo += f'; expire={result.expiry_ms // 1000}'
-        response.headers['subscription-userinfo'] = userinfo
+        if show_usage:
+            userinfo = (f'upload={result.upload}; download={result.download}; total={result.total}; '
+                        'update=' + datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+            if result.expiry_ms > 0:
+                userinfo += f'; expire={result.expiry_ms // 1000}'
+            response.headers['subscription-userinfo'] = userinfo
     else:
         response = Response(result.content, content_type='text/plain; charset=utf-8')
     response.vary.add('Accept-Encoding')

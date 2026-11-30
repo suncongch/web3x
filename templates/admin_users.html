@@ -37,6 +37,17 @@
     </form>
 </section>
 <section class="card" style="margin-bottom: 24px;">
+    <h2>FlClash 流量显示</h2>
+    <form method="post" action="{{ url_for('admin_update_flclash_usage') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>
+            <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if show_flclash_usage %}checked{% endif %}>
+            显示剩余流量和有效期
+        </label>
+        <button type="submit">保存流量显示设置</button>
+    </form>
+</section>
+<section class="card" style="margin-bottom: 24px;">
     <h2>订阅节点</h2>
     <a href="{{ url_for('admin_update_node_order') }}">管理节点排序和屏蔽</a>
 </section>
