@@ -329,7 +329,12 @@ class AdminTest(unittest.TestCase):
                                  price=1, status='completed'))
         db.session.commit()
         self.login()
-        self.assertIn('下一页', self.client.get('/admin/users').get_data(as_text=True))
+        first = self.client.get('/admin/users').get_data(as_text=True)
+        second = self.client.get('/admin/users?page=2').get_data(as_text=True)
+        self.assertIn('下一页', first)
+        self.assertIn('u7@example.com', first)
+        self.assertNotIn('u8@example.com', first)
+        self.assertIn('u8@example.com', second)
         self.assertIn('上一页', self.client.get('/admin/users?page=2').get_data(as_text=True))
         orders_url = f'/admin/users/{self.user_id}/orders'
         self.assertIn('下一页', self.client.get(orders_url).get_data(as_text=True))

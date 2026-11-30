@@ -372,7 +372,7 @@ def render_admin_users():
     users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
                                       User.can_use_external_nodes, User.can_purchase_without_payment,
                                       User.show_flclash_usage)
-             .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
+             .order_by(User.id).paginate(page=admin_page_number(), per_page=10, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token())
 
 
