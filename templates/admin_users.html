@@ -8,6 +8,17 @@
 {% endblock %}
 {% block content %}
 <section class="card" style="margin-bottom: 24px;">
+    <h2>FlClash 流量显示</h2>
+    <form method="post" action="{{ url_for('admin_update_flclash_usage') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>
+            <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if show_flclash_usage %}checked{% endif %}>
+            显示信息
+        </label>
+        <button type="submit">保存</button>
+    </form>
+</section>
+<section class="card" style="margin-bottom: 24px;">
     <h2>教程管理</h2>
     <a href="{{ url_for('admin_tutorials') }}">编辑平台教程</a>
 </section>
@@ -34,17 +45,6 @@
         <textarea id="include-pattern" name="include_pattern" rows="4" maxlength="2000" required
                   style="display: block; width: 100%; margin-bottom: 12px; padding: 10px; font-family: monospace;">{{ filter_pattern }}</textarea>
         <button type="submit">保存节点筛选条件</button>
-    </form>
-</section>
-<section class="card" style="margin-bottom: 24px;">
-    <h2>FlClash 流量显示</h2>
-    <form method="post" action="{{ url_for('admin_update_flclash_usage') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>
-            <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if show_flclash_usage %}checked{% endif %}>
-            显示剩余流量和有效期
-        </label>
-        <button type="submit">保存流量显示设置</button>
     </form>
 </section>
 <section class="card" style="margin-bottom: 24px;">
