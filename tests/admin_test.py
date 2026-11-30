@@ -249,7 +249,12 @@ class AdminTest(unittest.TestCase):
             self.assertEqual(self.client.post(path, data={'node_lists': state}).status_code, 400)
             saved = self.client.post(path, data={'node_lists': state, 'csrf_token': self.csrf(page)})
             self.assertEqual(saved.status_code, 302)
-            html = self.client.get(path).get_data(as_text=True)
+            with patch('app.inventory_nodes', return_value=(['新加坡'], [])) as refresh:
+                page = self.client.post(path, data={'action': 'refresh', 'csrf_token': self.csrf(page)})
+            self.assertEqual(page.status_code, 200)
+            self.assertTrue(refresh.call_args.kwargs['force'])
+            html = page.get_data(as_text=True)
+            self.assertIn('<span>新加坡</span>', html)
         self.assertLess(html.index('<span>香港</span>'), html.index('<span>日本</span>'))
         self.assertLess(html.index('data-group="blocked"'), html.index('<span>美国</span>'))
 

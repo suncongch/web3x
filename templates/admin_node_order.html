@@ -15,6 +15,11 @@
     <a href="{{ url_for('admin_users') }}">返回用户管理</a>
     <h1>订阅节点管理</h1>
     <p>拖动节点调整排列顺序，或移到「已屏蔽」。保存后，用户刷新订阅即可获取新列表。启用的节点仍需满足订阅权限和筛选规则。</p>
+    <form method="post" id="node-refresh">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" name="action" value="refresh">刷新节点</button>
+    </form>
+    {% if refreshed %}<p role="status">已重新读取节点列表。</p>{% endif %}
     {% for warning in warnings %}<p class="error" role="status">{{ warning }}</p>{% endfor %}
     {% for category, message in get_flashed_messages(with_categories=true) %}
     <p {% if category == 'error' %}class="error"{% endif %} role="status">{{ message }}</p>
@@ -101,6 +106,10 @@
             save.disabled = false;
         });
     }
+
+    document.getElementById('node-refresh').addEventListener('submit', event => {
+        if (!save.disabled && !window.confirm('排序或屏蔽设置尚未保存。继续刷新？')) event.preventDefault();
+    });
 
     editor.addEventListener('submit', () => {
         const names = list => Array.from(list.children, item => item.querySelector('span').textContent);

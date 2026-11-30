@@ -154,12 +154,12 @@ def _write_extra_subscription_cache(path, data):
             temporary.unlink()
 
 
-def cached_extra_subscription(url, kind, user_agent):
+def cached_extra_subscription(url, kind, user_agent, *, force=False):
     path = extra_subscription_cache_path(kind, url)
     with _extra_sub_cache_lock:
         cached = _read_extra_subscription_cache(path, kind)
     now = time.time()
-    if cached and 0 <= now - cached['updated'] < EXTRA_SUB_CACHE_TTL:
+    if not force and cached and 0 <= now - cached['updated'] < EXTRA_SUB_CACHE_TTL:
         _logger.info('subscription_cache type=extra_nodes kind=%s state=hit', kind)
         nodes = cached['nodes']
     else:
@@ -519,7 +519,7 @@ def panel_subscription(panel, email, username, kind):
 SUBSCRIPTION_AGENTS = {'clash': 'clash-verge/v2.3.1', 'shadowrocket': 'Shadowrocket'}
 
 
-def inventory_nodes(panel):
+def inventory_nodes(panel, *, force=False):
     """Read node labels only, without exposing subscription URLs or connection settings."""
     names, warnings, requests_to_fetch = {}, [], []
     try:
@@ -567,8 +567,11 @@ def inventory_nodes(panel):
     def read_labels(task):
         kind, url, email = task
         try:
-            fetch = fetch_subscription if email is not None else lambda url, agent: cached_extra_subscription(url, kind, agent)
-            text = fetch(url, SUBSCRIPTION_AGENTS[kind])
+            agent = SUBSCRIPTION_AGENTS[kind]
+            if email is None:
+                text = cached_extra_subscription(url, kind, agent, force=force)
+            else:
+                text = fetch_subscription(url, agent)
             if kind == 'clash':
                 labels = [proxy['name'] for proxy in clash_config(text)['proxies']]
             else:

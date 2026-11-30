@@ -615,8 +615,11 @@ def admin_update_node_order():
     if not admin_authenticated(username, password_hash):
         return redirect(url_for('admin_login'))
 
-    if request.method == 'POST':
+    is_post = request.method == 'POST'
+    refresh = is_post and request.form.get('action') == 'refresh'
+    if is_post:
         verify_admin_csrf()
+    if is_post and not refresh:
         value = request.form.get('node_lists', '')
         if len(value) > 512_000:
             abort(400, '节点列表过长')
@@ -645,17 +648,17 @@ def admin_update_node_order():
     ranked, blocked = node_lists()
     keywords = current_node_order()
     try:
-        nodes, warnings = inventory_nodes(ThreeXUI())
+        nodes, warnings = inventory_nodes(ThreeXUI(), force=refresh)
     except PanelError:
         nodes, warnings = [], ['无法连接 3x-ui 面板。']
-        nodes, extra_warnings = inventory_nodes(None)
+        nodes, extra_warnings = inventory_nodes(None, force=refresh)
         warnings.extend(extra_warnings)
     configured = set(ranked) | blocked
     remaining = [name for name in nodes if name not in configured]
     if not ranked and keywords:
         remaining.sort(key=lambda name: node_order_rank(keywords, name))
     return render_template('admin_node_order.html', ranked=[*ranked, *remaining], blocked=sorted(blocked),
-                           warnings=warnings, csrf_token=admin_csrf_token())
+                           warnings=warnings, refreshed=refresh, csrf_token=admin_csrf_token())
 
 
 @app.route('/admin/users/<int:user_id>/external-nodes', methods=['POST'])
