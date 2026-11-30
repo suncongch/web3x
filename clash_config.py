@@ -76,6 +76,8 @@ def build_groups(config, names, node_ranks=None, *, allow_empty_groups=False):
     groups = []
     for parts in config['groups']:
         name, kind, *items = parts
+        if name == '♻️ 自动选择' and kind == 'url-test':
+            kind = 'fallback'
         members, health_url, interval, tolerance = [], None, None, None
         for item in items:
             if item.startswith('[]'):
