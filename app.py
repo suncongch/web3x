@@ -634,6 +634,11 @@ def admin_update_node_order():
         if any(not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 1024
                for name in nodes) or len(set(nodes)) != len(nodes):
             abort(400, '节点名称无效或重复')
+        previous_ranked, previous_blocked = node_lists()
+        submitted = set(nodes)
+        # The editor shows live inventory only. Keep preferences for temporarily unavailable nodes.
+        data['ranked'].extend(name for name in previous_ranked if name not in submitted)
+        data['blocked'].extend(sorted(previous_blocked - submitted))
         try:
             db.session.merge(AppSetting(key='subscription_node_lists', value=json.dumps(data, ensure_ascii=False)))
             db.session.commit()
@@ -653,6 +658,9 @@ def admin_update_node_order():
         nodes, warnings = [], ['无法连接 3x-ui 面板。']
         nodes, extra_warnings = inventory_nodes(None, force=refresh)
         warnings.extend(extra_warnings)
+    available = set(nodes)
+    ranked = [name for name in ranked if name in available]
+    blocked = blocked & available
     configured = set(ranked) | blocked
     remaining = [name for name in nodes if name not in configured]
     if not ranked and keywords:
