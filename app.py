@@ -66,6 +66,7 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     password = db.Column(db.String(200), nullable=False)
     can_use_external_nodes = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    can_purchase_without_payment = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     deleted_at = db.Column(db.DateTime, nullable=True)
     session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
 
@@ -81,6 +82,7 @@ class Order(db.Model):
     product_name = db.Column(db.String(120), nullable=False)
     price = db.Column(db.Float, nullable=False)
     status = db.Column(db.String(20), default='completed')
+    direct_purchase_key = db.Column(db.String(36))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -230,6 +232,15 @@ with app.app_context(), db.engine.begin() as connection:
     if 'session_version' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0')
 
+    if 'can_purchase_without_payment' not in user_columns:
+        connection.exec_driver_sql(
+            'ALTER TABLE user ADD COLUMN can_purchase_without_payment BOOLEAN NOT NULL DEFAULT 0')
+    order_columns = {column['name'] for column in inspect(connection).get_columns('order')}
+    if 'direct_purchase_key' not in order_columns:
+        connection.exec_driver_sql('ALTER TABLE "order" ADD COLUMN direct_purchase_key VARCHAR(36)')
+    connection.exec_driver_sql(
+        'CREATE UNIQUE INDEX IF NOT EXISTS order_direct_purchase_key_idx ON "order" (direct_purchase_key)')
+
 
 def current_product(user_id):
     latest = (Order.query.filter(Order.user_id == user_id, Order.status.in_(('completed', 'cancelled')))
@@ -341,7 +352,7 @@ def render_admin_users(filter_pattern=None, filter_error=None):
     if filter_pattern is None:
         filter_pattern = setting.value if setting is not None else INCLUDE_PATTERN.pattern
     users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
-                                      User.can_use_external_nodes)
+                                      User.can_use_external_nodes, User.can_purchase_without_payment)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
                            filter_pattern=filter_pattern, filter_error=filter_error)
@@ -581,6 +592,15 @@ def admin_update_node_filter():
 
 @app.route('/admin/users/<int:user_id>/external-nodes', methods=['POST'])
 def admin_update_external_nodes(user_id):
+    return update_admin_user_permission(user_id, 'can_use_external_nodes', '外部节点权限')
+
+
+@app.route('/admin/users/<int:user_id>/free-purchase', methods=['POST'])
+def admin_update_free_purchase(user_id):
+    return update_admin_user_permission(user_id, 'can_purchase_without_payment', '免付款购买权限')
+
+
+def update_admin_user_permission(user_id, field, label):
     username, password_hash = admin_configuration()
     if not admin_authenticated(username, password_hash):
         return redirect(url_for('admin_login'))
@@ -588,21 +608,21 @@ def admin_update_external_nodes(user_id):
     is_ajax = request.accept_mimetypes.best == 'application/json'
     enabled = request.form.get('enabled')
     if enabled not in (None, 'true'):
-        abort(400, '外部节点权限值无效')
+        abort(400, f'{label}值无效')
     user = User.query.filter_by(id=user_id, deleted_at=None).first_or_404()
-    user.can_use_external_nodes = enabled == 'true'
+    setattr(user, field, enabled == 'true')
     try:
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.exception('更新用户外部节点权限失败')
+        current_app.logger.exception('更新用户%s失败', label)
         if is_ajax:
-            return jsonify(success=False, message='外部节点权限保存失败，请稍后重试。'), 500
-        flash('外部节点权限保存失败，请稍后重试。', 'error')
+            return jsonify(success=False, message=f'{label}保存失败，请稍后重试。'), 500
+        flash(f'{label}保存失败，请稍后重试。', 'error')
     else:
         if is_ajax:
-            return jsonify(success=True, enabled=user.can_use_external_nodes)
-        flash('外部节点权限已更新。', 'success')
+            return jsonify(success=True, enabled=getattr(user, field))
+        flash(f'{label}已更新。', 'success')
     return redirect(url_for('admin_users'))
 
 
@@ -656,6 +676,7 @@ def erase_user_records(user):
     user.email = retired_identity
     user.password = ''
     user.can_use_external_nodes = False
+    user.can_purchase_without_payment = False
     user.session_version = 0
     user.deleted_at = user.deleted_at or datetime.utcnow()
     return filenames
@@ -1452,10 +1473,16 @@ def subscription_content(kind, token):
 def purchase():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    alipay = alipay_settings()
-    return render_template('purchase.html', alipay_mode=alipay.mode if alipay else None, username=session.get('username'), purchase_plans=PURCHASE_PLANS,
+    user = db.session.get(User, session['user_id'])
+    if user is None or user.deleted_at is not None:
+        return redirect(url_for('login'))
+    direct_purchase = user.can_purchase_without_payment
+    alipay = alipay_settings() if not direct_purchase else None
+    return render_template('purchase.html', direct_purchase=direct_purchase,
+                           alipay_mode=alipay.mode if alipay else None,
+                           username=session.get('username'), purchase_plans=PURCHASE_PLANS,
                            purchase_csrf=session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
-                           stripe_test_mode=stripe_settings()[0].startswith('sk_test_'))
+                           stripe_test_mode=not direct_purchase and stripe_settings()[0].startswith('sk_test_'))
 
 SOFTWARE_DOWNLOAD_EXTENSIONS = (
     '.apk', '.appimage', '.deb', '.dmg', '.exe', '.ipa', '.msi', '.msix',
@@ -1749,6 +1776,11 @@ def api_purchase_wechat():
     return start_purchase(provider='wechat')
 
 
+@app.route('/api/purchase/direct', methods=['POST'])
+def api_purchase_direct():
+    return start_purchase(provider='direct')
+
+
 def start_purchase(*, provider='stripe'):
     user_id = session.get('user_id')
     if user_id is None:
@@ -1763,6 +1795,12 @@ def start_purchase(*, provider='stripe'):
     plan = PURCHASE_PLANS.get(name) if isinstance(name, str) else None
     if not plan or 'price_cents' not in plan:
         return jsonify(message='产品不存在或暂不支持购买'), 400
+    if provider == 'direct':
+        purchase_key = data.get('purchase_key')
+        if not isinstance(purchase_key, str) or not re.fullmatch(
+                r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', purchase_key):
+            return jsonify(message='订单请求无效，请刷新页面后重试'), 400
+        return start_direct_purchase(user_id, name, purchase_key)
     amount = plan['price_cents']
     if provider == 'alipay':
         settings = alipay_settings()
@@ -1828,6 +1866,44 @@ def start_purchase(*, provider='stripe'):
         db.session.rollback()
         current_app.logger.warning('创建 Stripe 付款失败：error_type=%s', type(exc).__name__)
         return jsonify(message='暂时无法创建付款二维码，请稍后重试'), 502
+
+
+def start_direct_purchase(user_id, name, purchase_key):
+    try:
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            return jsonify(message='请先登录'), 401
+        user = db.session.get(User, user_id, populate_existing=True)
+        if not user.can_purchase_without_payment:
+            db.session.rollback()
+            return jsonify(message='免付款购买权限未开启，请刷新页面后使用普通付款'), 403
+
+        order = Order.query.filter_by(direct_purchase_key=purchase_key).one_or_none()
+        if order is not None:
+            if order.user_id != user_id or order.product_name != name:
+                db.session.rollback()
+                return jsonify(message='订单请求无效'), 409
+            status = order.status
+            if status == 'payment_processing' and (datetime.utcnow() - order.created_at).total_seconds() > 120:
+                status = 'payment_review'
+            db.session.rollback()
+            return jsonify(status=status)
+
+        order = Order(user_id=user_id, product_name=name, price=0, status='payment_processing',
+                      direct_purchase_key=purchase_key)
+        db.session.add(order)
+        db.session.flush()
+        order_id = order.id
+        db.session.commit()
+        activate_claimed_order(user_id, order_id, name)
+        order = db.session.get(Order, order_id)
+        if order is None:
+            return jsonify(message='订单已失效'), 409
+        return jsonify(status=order.status)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('处理免付款订单失败')
+        return jsonify(message='订单处理失败，请重试以核对订单状态'), 503
 
 
 def start_wechat_purchase(key, user_id, name, amount):
@@ -2084,28 +2160,31 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None,
         order.created_at = datetime.utcnow()
         db.session.commit()
 
-        # Claim durably before contacting 3x-ui. An ambiguous panel failure must not renew twice.
-        if not lock_active_user(user_id):
-            db.session.rollback()
-            current_app.logger.warning('支付订单开通前账号已删除：reference=%s', reference)
-            return 200
-        user = db.session.get(User, user_id)
-        order = db.session.get(Order, order_id)
-        try:
-            apply_purchase_plan(user, name)
-        except PanelError as exc:
-            current_app.logger.error('付款已确认但套餐开通待核对：order_id=%s error_type=%s',
-                                     order_id, type(exc).__name__)
-            order.status = 'payment_review'
-        else:
-            order.status = 'completed'
-            order.created_at = datetime.utcnow()
-        db.session.commit()
+        activate_claimed_order(user_id, order_id, name)
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('处理 支付订单失败：reference=%s', reference)
         return 500
     return 200
+
+
+def activate_claimed_order(user_id, order_id, name):
+    # The durable claim prevents retrying an ambiguous panel update.
+    if not lock_active_user(user_id):
+        db.session.rollback()
+        current_app.logger.warning('套餐开通前账号已删除：order_id=%s', order_id)
+        return
+    user = db.session.get(User, user_id)
+    order = db.session.get(Order, order_id)
+    try:
+        apply_purchase_plan(user, name)
+    except PanelError as exc:
+        current_app.logger.error('套餐开通待核对：order_id=%s error_type=%s', order_id, type(exc).__name__)
+        order.status = 'payment_review'
+    else:
+        order.status = 'completed'
+        order.created_at = datetime.utcnow()
+    db.session.commit()
 
 
 def format_bytes(size_bytes):

@@ -222,6 +222,22 @@ class AdminTest(unittest.TestCase):
         self.assertEqual(disabled.status_code, 302)
         self.assertFalse(db.session.get(User, self.user_id).can_use_external_nodes)
 
+    def test_admin_can_toggle_free_purchase_access_with_csrf(self):
+        path = f'/admin/users/{self.user_id}/free-purchase'
+        self.assertEqual(self.client.post(path, data={'enabled': 'true'}).status_code, 302)
+        self.login()
+        page = self.client.get('/admin')
+        self.assertIn(path, page.get_data(as_text=True))
+        csrf = self.csrf(page)
+        self.assertEqual(self.client.post(path, data={'enabled': 'true'}).status_code, 400)
+        headers = {'Accept': 'application/json'}
+        enabled = self.client.post(path, data={'csrf_token': csrf, 'enabled': 'true'}, headers=headers)
+        self.assertEqual(enabled.json, {'success': True, 'enabled': True})
+        self.assertTrue(db.session.get(User, self.user_id).can_purchase_without_payment)
+        disabled = self.client.post(path, data={'csrf_token': csrf}, headers=headers)
+        self.assertEqual(disabled.json, {'success': True, 'enabled': False})
+        self.assertFalse(db.session.get(User, self.user_id).can_purchase_without_payment)
+
     def test_admin_can_edit_node_filter_and_invalid_regex_is_rejected(self):
         self.login()
         page = self.client.get('/admin')

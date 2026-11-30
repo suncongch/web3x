@@ -215,3 +215,27 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(notify(900).status_code, 200)
         self.assertEqual(self.client.get(f'/api/purchase/status/{reference}').json['status'], 'test_completed')
         self.activate.assert_not_called()
+
+    def test_direct_purchase_requires_permission_and_is_idempotent(self):
+        body = {'product_name': 'Web 入门套件', 'purchase_key': '3ed879d7-9665-4ac3-974e-46c7784d97bd'}
+        headers = {'X-CSRF-Token': 'test-csrf'}
+
+        def purchase(client):
+            return client.post('/api/purchase/direct', json=body, headers=headers)
+
+        self.assertEqual(purchase(self.client).status_code, 403)
+        user = db.session.get(User, self.user_id)
+        user.can_purchase_without_payment = True
+        db.session.commit()
+        self.assertEqual(self.client.post('/api/purchase/direct', json=body).status_code, 400)
+        self.assertIn('直接购买', self.client.get('/purchase').get_data(as_text=True))
+        self.assertEqual(purchase(self.client).json['status'], 'completed')
+        self.assertEqual(purchase(self.client).json['status'], 'completed')
+        self.assertEqual(purchase(self.client_for(self.other_id)).status_code, 403)
+        self.activate.assert_called_once()
+        self.checkout.assert_not_called()
+        order = Order.query.one()
+        self.assertEqual((order.user_id, order.price, order.status), (self.user_id, 0, 'completed'))
+        user.can_purchase_without_payment = False
+        db.session.commit()
+        self.assertEqual(purchase(self.client).status_code, 403)

@@ -47,28 +47,33 @@
     <p><a href="{{ url_for('admin_inbounds') }}">设置默认入站</a></p>
     <div class="table-wrap">
         <table>
-            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
+            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>免付款购买</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
             <tbody>
                 {% for user in users.items %}
                 <tr>
                     <td>{{ user.id }}</td><td>{{ user.username }}</td><td>{{ user.email }}</td>
+                    {% for endpoint, enabled, label in (
+                        ('admin_update_external_nodes', user.can_use_external_nodes, '允许使用'),
+                        ('admin_update_free_purchase', user.can_purchase_without_payment, '允许免付款')
+                    ) %}
                     <td>
-                        <form class="external-node-permission" method="post" action="{{ url_for('admin_update_external_nodes', user_id=user.id) }}">
+                        <form class="user-permission" method="post" action="{{ url_for(endpoint, user_id=user.id) }}">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <label>
-                                <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if user.can_use_external_nodes %}checked{% endif %}>
-                                允许使用
+                                <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if enabled %}checked{% endif %}>
+                                {{ label }}
                             </label>
                             <span role="status" data-save-status></span>
                             <noscript><button type="submit">保存</button></noscript>
                         </form>
                     </td>
+                    {% endfor %}
                     <td><a href="{{ url_for('admin_user_orders', user_id=user.id) }}">查看订单</a></td>
                     <td><a href="{{ url_for('admin_inbounds', user_id=user.id) }}">编辑入站</a></td>
                     <td><a href="{{ url_for('admin_delete_user', user_id=user.id) }}" style="color: #9b2c2c;">删除用户</a></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="7">当前页面没有用户。</td></tr>
+                <tr><td colspan="8">当前页面没有用户。</td></tr>
                 {% endfor %}
             </tbody>
         </table>
@@ -80,7 +85,7 @@
     </nav>
 </section>
 <script>
-    for (const form of document.querySelectorAll('.external-node-permission')) {
+    for (const form of document.querySelectorAll('.user-permission')) {
         const checkbox = form.elements.enabled;
         const status = form.querySelector('[data-save-status]');
 

@@ -206,6 +206,9 @@
 
 {% block content %}
 <h1 class="section-title">🛒 浏览产品</h1>
+{% if direct_purchase %}
+<p>此账号已获准免付款购买套餐。</p>
+{% endif %}
 {% if stripe_test_mode %}
 <p>微信支付测试模式。付款码用于模拟支付，不会实际扣款或开通套餐。</p>
 {% endif %}
@@ -234,8 +237,8 @@
             <div class="product-name">Web 入门套件</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price">¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }} 每月</div>
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">微信扫码付款</button>
+                <div class="product-price">{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }}{% endif %} 每月</div>
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
                 {% if alipay_mode %}
                 <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件" data-provider="alipay">支付宝{{ '沙盒' if alipay_mode == 'sandbox' else '' }}付款</button>
                 {% endif %}
@@ -249,8 +252,8 @@
             <div class="product-name">web 高级套件</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price">¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }} 每季度</div>
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">微信扫码付款</button>
+                <div class="product-price">{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }}{% endif %} 每季度</div>
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
                 {% if alipay_mode %}
                 <button class="buy-btn" type="button" data-purchase-plan="web 高级套件" data-provider="alipay">支付宝{{ '沙盒' if alipay_mode == 'sandbox' else '' }}付款</button>
                 {% endif %}
@@ -284,6 +287,8 @@
     const complete = document.getElementById('payment-complete');
     let activePayment = null;
     let activeProvider = 'wechat';
+    const directPurchase = {{ direct_purchase|default(false)|tojson }};
+    const directOrderPrefix = 'direct-order:' + {{ session.get('user_id')|tojson }} + ':';
     let timer;
     let displayVersion = 0;
 
@@ -354,19 +359,38 @@
             const mobile = navigator.userAgentData?.mobile === true
                 || /Android|iPhone|iPad|iPod|Windows Phone/i.test(navigator.userAgent)
                 || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-            const version = showPaymentDialog('正在创建付款订单…');
+            const version = showPaymentDialog(directPurchase ? '正在开通套餐…' : '正在创建付款订单…');
             activeProvider = alipay ? 'alipay' : 'wechat';
             button.disabled = true;
             try {
-                const endpoint = alipay ? {{ url_for('api_purchase_alipay')|tojson }} : {{ url_for('api_purchase_wechat')|tojson }};
+                const endpoint = directPurchase ? {{ url_for('api_purchase_direct')|tojson }}
+                    : (alipay ? {{ url_for('api_purchase_alipay')|tojson }} : {{ url_for('api_purchase_wechat')|tojson }});
+                const order = {product_name: button.dataset.purchasePlan, mobile};
+                const storageKey = directOrderPrefix + order.product_name;
+                if (directPurchase) {
+                    order.purchase_key = sessionStorage.getItem(storageKey) || crypto.randomUUID();
+                    sessionStorage.setItem(storageKey, order.purchase_key);
+                }
                 const response = await fetch(endpoint, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', 'X-CSRF-Token': {{ purchase_csrf|tojson }}},
-                    body: JSON.stringify({product_name: button.dataset.purchasePlan, mobile}),
+                    body: JSON.stringify(order),
                 });
                 const data = await response.json();
+                if (directPurchase && data.status === 'completed') sessionStorage.removeItem(storageKey);
                 if (!dialog.open || version !== displayVersion) return;
-                if (!response.ok) throw new Error(data.message || '生成付款二维码失败。');
+                if (!response.ok) throw new Error(data.message || '创建订单失败。');
+                if (directPurchase) {
+                    if (data.status === 'completed') {
+                        message.textContent = '套餐已开通。';
+                        complete.hidden = false;
+                    } else if (data.status === 'payment_review') {
+                        message.textContent = '套餐开通需要核对，请联系站内客服。';
+                    } else {
+                        message.textContent = '套餐正在开通，请稍后再次点击以查询结果。';
+                    }
+                    return;
+                }
                 if (alipay && mobile) {
                     const form = document.createElement('form');
                     form.method = 'post';
@@ -392,7 +416,7 @@
                 await checkPayment(activePayment, version);
             } catch (error) {
                 if (dialog.open && version === displayVersion) {
-                    message.textContent = error.message || '生成付款二维码失败。';
+                    message.textContent = error.message || '创建订单失败。';
                 }
             } finally {
                 button.disabled = false;
