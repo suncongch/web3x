@@ -96,21 +96,6 @@ def build_groups(config, names, node_ranks=None, *, allow_empty_groups=False):
                 except re.error as exc:
                     raise ClashConfigError('策略组节点匹配表达式无效') from exc
         members = list(dict.fromkeys(members))
-        def rank(member):
-            if member == '♻️ 自动选择':
-                return -1
-            if 'ai' in name.lower() and '节点选择' in member:
-                return 0
-            if 'ai' in name.lower() and 'vultr' in member.lower():
-                return 1
-            if '狮城' in member:
-                return 2
-            if '日本' in member:
-                return 3
-            if '美国' in member:
-                return 4
-            return 99
-        members.sort(key=rank)
         if node_ranks:
             ordered_nodes = iter(sorted((member for member in members if member in node_ranks),
                                         key=node_ranks.__getitem__))

@@ -49,7 +49,7 @@ class RuleCacheTest(unittest.TestCase):
         config = yaml.safe_load(result)
         names = ['🇭🇰 香港 main', '🇯🇵 日本 backup']
         self.assertEqual([proxy['name'] for proxy in config['proxies']], names)
-        self.assertEqual(config['proxy-groups'][0]['proxies'], [names[0], 'DIRECT', names[1]])
+        self.assertEqual(config['proxy-groups'][0]['proxies'], ['DIRECT', *names])
 
     def test_blocked_clash_nodes_are_removed_even_when_no_nodes_remain(self):
         source = PRIMARY.replace('香港 main', '香港 main-alice@example.test')
