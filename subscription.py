@@ -389,7 +389,10 @@ def node_identity(name, *, email=None):
         parts = re.split(r'[-_| ]' + re.escape(email) + r'(?=[-_| ]|$)', name, flags=re.IGNORECASE)
         name = ''.join(parts)
         name = re.sub(r'^' + re.escape(email) + r'[-_| ]', '', name, flags=re.IGNORECASE)
-    return name.strip()
+    name = name.strip()
+    if re.fullmatch(r'📊\s*\d+(?:\.\d+)?\s*[KMGT]?I?B\s*[|｜]\s*⏳\s*\d+\s*D', name, re.IGNORECASE):
+        return '📊 剩余流量｜⏳ 有效期'
+    return name
 
 
 def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=(), *,

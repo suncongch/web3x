@@ -29,7 +29,7 @@ from sqlalchemy.orm import selectinload
 from clash_config import INCLUDE_PATTERN, node_order_rank
 from three_xui import PanelError, ThreeXUI
 from subscription import (SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
-                          extra_urls, inventory_nodes, panel_subscription_base, public_url)
+                          extra_urls, inventory_nodes, node_identity, panel_subscription_base, public_url)
 from urllib.parse import quote
 
 import requests
@@ -604,7 +604,9 @@ def node_lists():
     if setting is None:
         return (), frozenset()
     data = json.loads(setting.value)
-    return tuple(data['ranked']), frozenset(data['blocked'])
+    blocked = frozenset(map(node_identity, data['blocked']))
+    ranked = tuple(dict.fromkeys(node_identity(name) for name in data['ranked']))
+    return tuple(name for name in ranked if name not in blocked), blocked
 
 
 @app.route('/admin/node-order', methods=['GET', 'POST'])
