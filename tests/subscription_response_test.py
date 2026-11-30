@@ -79,15 +79,24 @@ class SubscriptionResponseTest(unittest.TestCase):
     def test_clash_usage_is_hidden_until_enabled(self):
         path = '/subscription/clash/test-sub-token'
         fixture = SubscriptionResult('proxies: []', 1234000, 1, 2, 3)
+        other = User(username='bob', email='bob@example.com', password='test-hash')
+        db.session.add(other)
+        db.session.flush()
+        db.session.add(SubscriptionToken(user_id=other.id, token='other-sub-token'))
+        db.session.add(AppSetting(key='flclash_show_usage', value='true'))
+        db.session.commit()
         with patch('app.build_subscription', return_value=fixture) as build, patch('app.ThreeXUI'):
             self.assertNotIn('Subscription-Userinfo', self.client.get(path).headers)
             self.assertIn(USAGE_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
-            db.session.add(AppSetting(key='flclash_show_usage', value='true'))
+            db.session.get(User, self.user_id).show_flclash_usage = True
             db.session.commit()
             info = self.client.get(path).headers['Subscription-Userinfo']
             self.assertIn('upload=1; download=2; total=3', info)
             self.assertIn('expire=1234', info)
             self.assertNotIn(USAGE_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
+            other_response = self.client.get('/subscription/clash/other-sub-token')
+            self.assertNotIn('Subscription-Userinfo', other_response.headers)
+            self.assertIn(USAGE_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
 
 
 if __name__ == '__main__':

@@ -8,17 +8,6 @@
 {% endblock %}
 {% block content %}
 <section class="card" style="margin-bottom: 24px;">
-    <h2>FlClash 流量显示</h2>
-    <form method="post" action="{{ url_for('admin_update_flclash_usage') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>
-            <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if show_flclash_usage %}checked{% endif %}>
-            显示信息
-        </label>
-        <button type="submit">保存</button>
-    </form>
-</section>
-<section class="card" style="margin-bottom: 24px;">
     <h2>教程管理</h2>
     <a href="{{ url_for('admin_tutorials') }}">编辑平台教程</a>
 </section>
@@ -62,14 +51,15 @@
     <p><a href="{{ url_for('admin_inbounds') }}">设置默认入站</a></p>
     <div class="table-wrap">
         <table>
-            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>免付款购买</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
+            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>免付款购买</th><th>FlClash</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
             <tbody>
                 {% for user in users.items %}
                 <tr>
                     <td>{{ user.id }}</td><td>{{ user.username }}</td><td>{{ user.email }}</td>
                     {% for endpoint, enabled, label in (
                         ('admin_update_external_nodes', user.can_use_external_nodes, '允许使用'),
-                        ('admin_update_free_purchase', user.can_purchase_without_payment, '允许免付款')
+                        ('admin_update_free_purchase', user.can_purchase_without_payment, '允许免付款'),
+                        ('admin_update_flclash_usage', user.show_flclash_usage, '显示信息')
                     ) %}
                     <td>
                         <form class="user-permission" method="post" action="{{ url_for(endpoint, user_id=user.id) }}">
@@ -88,7 +78,7 @@
                     <td><a href="{{ url_for('admin_delete_user', user_id=user.id) }}" style="color: #9b2c2c;">删除用户</a></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="8">当前页面没有用户。</td></tr>
+                <tr><td colspan="9">当前页面没有用户。</td></tr>
                 {% endfor %}
             </tbody>
         </table>

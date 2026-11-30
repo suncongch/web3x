@@ -67,6 +67,7 @@ class User(db.Model):
     password = db.Column(db.String(200), nullable=False)
     can_use_external_nodes = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     can_purchase_without_payment = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    show_flclash_usage = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     deleted_at = db.Column(db.DateTime, nullable=True)
     session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
 
@@ -235,6 +236,9 @@ with app.app_context(), db.engine.begin() as connection:
     if 'can_purchase_without_payment' not in user_columns:
         connection.exec_driver_sql(
             'ALTER TABLE user ADD COLUMN can_purchase_without_payment BOOLEAN NOT NULL DEFAULT 0')
+    if 'show_flclash_usage' not in user_columns:
+        connection.exec_driver_sql(
+            'ALTER TABLE user ADD COLUMN show_flclash_usage BOOLEAN NOT NULL DEFAULT 0')
     order_columns = {column['name'] for column in inspect(connection).get_columns('order')}
     if 'direct_purchase_key' not in order_columns:
         connection.exec_driver_sql('ALTER TABLE "order" ADD COLUMN direct_purchase_key VARCHAR(36)')
@@ -356,24 +360,16 @@ def current_node_order():
     return tuple(line.strip().casefold() for line in saved_node_order().splitlines() if line.strip())
 
 
-FLCLASH_USAGE_SETTING = 'flclash_show_usage'
-
-
-def flclash_show_usage():
-    setting = db.session.get(AppSetting, FLCLASH_USAGE_SETTING)
-    return setting is not None and setting.value == 'true'
-
-
 def render_admin_users(filter_pattern=None, filter_error=None):
     setting = db.session.get(AppSetting, 'node_include_pattern')
     if filter_pattern is None:
         filter_pattern = setting.value if setting is not None else INCLUDE_PATTERN.pattern
     users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
-                                      User.can_use_external_nodes, User.can_purchase_without_payment)
+                                      User.can_use_external_nodes, User.can_purchase_without_payment,
+                                      User.show_flclash_usage)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
-                           filter_pattern=filter_pattern, filter_error=filter_error,
-                           show_flclash_usage=flclash_show_usage())
+                           filter_pattern=filter_pattern, filter_error=filter_error)
 
 
 def ticket_upload_dir():
@@ -618,27 +614,6 @@ def node_lists():
     return tuple(name for name in ranked if name not in blocked), blocked
 
 
-@app.route('/admin/flclash-usage', methods=['POST'])
-def admin_update_flclash_usage():
-    username, password_hash = admin_configuration()
-    if not admin_authenticated(username, password_hash):
-        return redirect(url_for('admin_login'))
-    verify_admin_csrf()
-    enabled = request.form.get('enabled')
-    if enabled not in (None, 'true'):
-        abort(400, '流量显示设置无效')
-    try:
-        db.session.merge(AppSetting(key=FLCLASH_USAGE_SETTING, value='true' if enabled else 'false'))
-        db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        current_app.logger.exception('保存 FlClash 流量显示设置失败')
-        flash('流量显示设置保存失败，请稍后重试。', 'error')
-    else:
-        flash('FlClash 流量显示设置已保存。', 'success')
-    return redirect(url_for('admin_users'))
-
-
 @app.route('/admin/node-order', methods=['GET', 'POST'])
 def admin_update_node_order():
     username, password_hash = admin_configuration()
@@ -707,6 +682,11 @@ def admin_update_external_nodes(user_id):
 @app.route('/admin/users/<int:user_id>/free-purchase', methods=['POST'])
 def admin_update_free_purchase(user_id):
     return update_admin_user_permission(user_id, 'can_purchase_without_payment', '免付款购买权限')
+
+
+@app.route('/admin/users/<int:user_id>/flclash-usage', methods=['POST'])
+def admin_update_flclash_usage(user_id):
+    return update_admin_user_permission(user_id, 'show_flclash_usage', 'FlClash 信息显示')
 
 
 def update_admin_user_permission(user_id, field, label):
@@ -786,6 +766,7 @@ def erase_user_records(user):
     user.password = ''
     user.can_use_external_nodes = False
     user.can_purchase_without_payment = False
+    user.show_flclash_usage = False
     user.session_version = 0
     user.deleted_at = user.deleted_at or datetime.utcnow()
     return filenames
@@ -1545,7 +1526,7 @@ def subscription_content(kind, token):
         filename = quote(clash_attachment_filename(), safe='') if kind == 'clash' else ''
         include_pattern = current_node_filter_pattern()
         ranked_nodes, blocked_nodes = node_lists()
-        show_usage = kind == 'clash' and flclash_show_usage()
+        show_usage = kind == 'clash' and user.show_flclash_usage
         if kind == 'clash' and not show_usage:
             blocked_nodes |= {USAGE_NODE_NAME}
         result = build_subscription(ThreeXUI(), user.email, user.username, kind,
