@@ -51,6 +51,14 @@ class RuleCacheTest(unittest.TestCase):
         self.assertEqual([proxy['name'] for proxy in config['proxies']], names)
         self.assertEqual(config['proxy-groups'][0]['proxies'], [names[0], 'DIRECT', names[1]])
 
+    def test_blocked_clash_nodes_are_removed_even_when_no_nodes_remain(self):
+        source = PRIMARY.replace('香港 main', '香港 main-alice@example.test')
+        with patch('subscription.fetch_subscription', side_effect=self.fetch):
+            result = build_clash(source, [], blocked_nodes={'香港 main'}, email='alice@example.test')
+        config = yaml.safe_load(result)
+        self.assertEqual(config['proxies'], [])
+        self.assertEqual(config['proxy-groups'][0]['proxies'], ['DIRECT'])
+
     def test_initial_cache_reuse_and_expiry(self):
         with patch('subscription.fetch_subscription', side_effect=self.fetch) as fetch, \
                 patch('subscription.time.time', return_value=1000) as clock:

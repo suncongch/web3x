@@ -116,13 +116,17 @@ class ThreeXUI:
             raise PanelRequestError('3x-ui 入站列表格式无效')
         return inbounds
 
-    def find_client(self, username, email):
+    def list_clients(self):
         clients = self.request('/panel/api/clients/list')
         if not isinstance(clients, list) or any(
             not isinstance(client, dict) or not isinstance(client.get('email'), str)
             for client in clients
         ):
             raise PanelRequestError('3x-ui 客户端列表格式无效')
+        return clients
+
+    def find_client(self, username, email):
+        clients = self.list_clients()
         matches = [client for client in clients if client['email'].casefold() == email.casefold()]
         if not matches:
             return None

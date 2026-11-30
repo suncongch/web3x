@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
@@ -383,17 +384,27 @@ def cached_rule_config(force=False):
             raise SubscriptionError(str(exc)) from exc
 
 
-def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=()):
-    all_proxies = list(clash_config(primary)['proxies'])
+def node_identity(name, *, email=None):
+    if email:
+        parts = re.split(r'[-_| ]' + re.escape(email) + r'(?=[-_| ]|$)', name, flags=re.IGNORECASE)
+        name = ''.join(parts)
+        name = re.sub(r'^' + re.escape(email) + r'[-_| ]', '', name, flags=re.IGNORECASE)
+    return name.strip()
+
+
+def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=(), *,
+                ranked_nodes=(), blocked_nodes=frozenset(), email=None):
+    all_proxies = [(proxy, node_identity(proxy['name'], email=email)) for proxy in clash_config(primary)['proxies']]
     for text in extras:
-        all_proxies.extend(clash_config(text)['proxies'])
+        all_proxies.extend((proxy, node_identity(proxy['name'])) for proxy in clash_config(text)['proxies'])
+    positions = {name: index for index, name in enumerate(ranked_nodes)}
     config = clash_base_config()
     try:
         cached = _timed('clash_rule_config', cached_rule_config)
         parsed = parse_config(cached['config'])
         proxies, names, node_ranks = [], set(), {}
-        for proxy in all_proxies:
-            if not include_pattern.search(proxy['name']):
+        for proxy, identity in all_proxies:
+            if identity in blocked_nodes or not include_pattern.search(proxy['name']):
                 continue
             name = rename_proxy(proxy['name'], parsed)
             unique = name
@@ -402,16 +413,19 @@ def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=())
                 unique = f'{name} ({suffix})'
                 suffix += 1
             names.add(unique)
-            if node_order:
+            if positions:
+                node_ranks[unique] = positions.get(identity, len(positions))
+            elif node_order:
                 node_ranks[unique] = node_order_rank(node_order, proxy['name'], unique)
             proxy['name'] = unique
             proxies.append(proxy)
-        if not proxies:
+        if not proxies and not blocked_nodes:
             raise ClashConfigError('没有节点符合 sample 的筛选条件')
         if node_ranks:
             proxies.sort(key=lambda proxy: node_ranks[proxy['name']])
         config['proxies'] = proxies
-        config['proxy-groups'] = build_groups(parsed, [proxy['name'] for proxy in proxies], node_ranks)
+        config['proxy-groups'] = build_groups(parsed, [proxy['name'] for proxy in proxies], node_ranks,
+                                             allow_empty_groups=bool(blocked_nodes))
         def cached_rule(url):
             try:
                 return cached['rules'][url]
@@ -499,20 +513,94 @@ def panel_subscription(panel, email, username, kind):
     return primary, expiry, upload, download, total
 
 
+SUBSCRIPTION_AGENTS = {'clash': 'clash-verge/v2.3.1', 'shadowrocket': 'Shadowrocket'}
+
+
+def inventory_nodes(panel):
+    """Read node labels only, without exposing subscription URLs or connection settings."""
+    names, warnings, requests_to_fetch = {}, [], []
+    try:
+        if panel is None:
+            raise PanelError("3x-ui 未连接")
+        panel.login()
+        inbounds = {item['id']: item.get('remark') for item in panel.list_inbounds()}
+        names.update((remark.strip(), None) for remark in inbounds.values() if isinstance(remark, str) and remark.strip())
+        uncovered = set(inbounds)
+        clients = []
+        for client in panel.list_clients():
+            sub_id = client.get('subId')
+            if client.get('enable', True):
+                clients.append((panel.client_inbound_ids(client), client['email'], sub_id))
+        while uncovered and clients:
+            ids, email, sub_id = max(clients, key=lambda client: len(client[0] & uncovered))
+            if not ids & uncovered:
+                break
+            clients.remove((ids, email, sub_id))
+            if not isinstance(sub_id, str) or not sub_id:
+                try:
+                    sub_id = panel.get_client(email)['client'].get('subId')
+                except PanelError:
+                    continue
+            if not isinstance(sub_id, str) or not sub_id:
+                continue
+            uncovered -= ids
+            for kind in SUBSCRIPTION_AGENTS:
+                try:
+                    base = panel_subscription_base(kind)
+                except SubscriptionError:
+                    warnings.append(f'主订阅 {kind} 地址不可用')
+                    continue
+                requests_to_fetch.append((kind, base + '/' + quote(sub_id, safe=''), email))
+        if uncovered:
+            warnings.append('部分入站没有可用的订阅样本，列表显示这些入站的面板名称。')
+    except PanelError:
+        warnings.append('无法读取部分 3x-ui 节点。')
+    try:
+        for url in extra_urls():
+            requests_to_fetch.extend((kind, url, None) for kind in SUBSCRIPTION_AGENTS)
+    except SubscriptionError:
+        warnings.append('外部订阅配置不可用。')
+
+    def read_labels(task):
+        kind, url, email = task
+        try:
+            fetch = fetch_subscription if email is not None else lambda url, agent: cached_extra_subscription(url, kind, agent)
+            text = fetch(url, SUBSCRIPTION_AGENTS[kind])
+            if kind == 'clash':
+                labels = [proxy['name'] for proxy in clash_config(text)['proxies']]
+            else:
+                labels = [link_node_name(link) for link in parse_links(text)]
+            return [name for label in labels if (name := node_identity(label, email=email))], None
+        except SubscriptionError:
+            return [], f'部分{"主" if email is not None else "外部"}订阅 {kind} 节点暂不可读取。'
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for labels, warning in pool.map(read_labels, requests_to_fetch):
+            names.update(dict.fromkeys(labels))
+            if warning:
+                warnings.append(warning)
+    return list(names), list(dict.fromkeys(warnings))
+
+
 def build_subscription(panel, email, username, kind, *, include_external_nodes=False,
-                       include_pattern=INCLUDE_PATTERN, node_order=()):
+                       include_pattern=INCLUDE_PATTERN, node_order=(), ranked_nodes=(), blocked_nodes=frozenset()):
     urls = extra_urls() if include_external_nodes else []
     primary, expiry, upload, download, total = panel_subscription(panel, email, username, kind)
-    agent = 'clash-verge/v2.3.1' if kind == 'clash' else 'Shadowrocket'
+    agent = SUBSCRIPTION_AGENTS[kind]
     sources = [_timed(f'extra_source_{index}', cached_extra_subscription, url, kind, agent)
                for index, url in enumerate(urls, start=1)]
     if kind == 'clash':
-        content = _timed('clash_render', build_clash, primary, sources, include_pattern, node_order)
+        content = _timed('clash_render', build_clash, primary, sources, include_pattern, node_order,
+                         ranked_nodes=ranked_nodes, blocked_nodes=blocked_nodes, email=email)
         return SubscriptionResult(content, expiry, upload, download, total)
-    links = parse_links(primary)
+    links = [(link, node_identity(link_node_name(link), email=email)) for link in parse_links(primary)]
     for text in sources:
-        links.extend(parse_links(text))
-    if node_order:
-        links.sort(key=lambda link: node_order_rank(node_order, link_node_name(link)))
-    return SubscriptionResult(base64.b64encode('\n'.join(links).encode('utf-8')).decode('ascii'),
+        links.extend((link, node_identity(link_node_name(link))) for link in parse_links(text))
+    if ranked_nodes:
+        positions = {name: index for index, name in enumerate(ranked_nodes)}
+        links.sort(key=lambda item: positions.get(item[1], len(positions)))
+    elif node_order:
+        links.sort(key=lambda item: node_order_rank(node_order, item[1]))
+    content = '\n'.join(link for link, name in links if name not in blocked_nodes)
+    return SubscriptionResult(base64.b64encode(content.encode('utf-8')).decode('ascii'),
                               expiry, upload, download, total)

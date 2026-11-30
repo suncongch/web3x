@@ -1,0 +1,110 @@
+{% extends "admin_base.html" %}
+{% block title %}订阅节点管理{% endblock %}
+{% block content %}
+<style>
+    .node-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .node-list { list-style: none; margin: 0; padding: 8px; min-height: 88px; background: #f2f4fa; border-radius: 8px; }
+    .node-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; padding: 8px; background: white; border-radius: 5px; cursor: grab; }
+    .node-list span { flex: 1 0 160px; overflow-wrap: anywhere; }
+    .node-list button { padding: 6px 8px; }
+    .node-list li.dragging { opacity: .45; }
+    .node-submit { margin-top: 16px; }
+    @media (max-width: 700px) { .node-groups { grid-template-columns: 1fr; } }
+</style>
+<section class="card">
+    <a href="{{ url_for('admin_users') }}">返回用户管理</a>
+    <h1>订阅节点管理</h1>
+    <p>拖动节点调整排列顺序，或移到「已屏蔽」。保存后，用户刷新订阅即可获取新列表。启用的节点仍需满足订阅权限和筛选规则。</p>
+    {% for warning in warnings %}<p class="error" role="status">{{ warning }}</p>{% endfor %}
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+    <p {% if category == 'error' %}class="error"{% endif %} role="status">{{ message }}</p>
+    {% endfor %}
+    <form method="post" id="node-editor">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="node_lists">
+        <div class="node-groups">
+            {% for key, heading, nodes in [('ranked', '启用', ranked), ('blocked', '已屏蔽', blocked)] %}
+            <section aria-labelledby="{{ key }}-heading">
+                <h2 id="{{ key }}-heading">{{ heading }}</h2>
+                <ul class="node-list" data-group="{{ key }}">
+                    {% for node in nodes %}
+                    <li draggable="true">
+                        <span>{{ node }}</span>
+                        <button type="button" data-action="up" aria-label="上移 {{ node }}">↑</button>
+                        <button type="button" data-action="down" aria-label="下移 {{ node }}">↓</button>
+                        <button type="button" data-action="move">{{ '屏蔽' if key == 'ranked' else '恢复' }}</button>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </section>
+            {% endfor %}
+        </div>
+        <button type="submit" class="node-submit" disabled>保存节点设置</button>
+    </form>
+</section>
+<script>
+    const editor = document.getElementById('node-editor');
+    const ranked = editor.querySelector('[data-group="ranked"]');
+    const blocked = editor.querySelector('[data-group="blocked"]');
+    const save = editor.querySelector('[type="submit"]');
+    let dragged = null;
+
+    function updateMoveButton(item) {
+        item.querySelector('[data-action="move"]').textContent = item.parentElement === ranked ? '屏蔽' : '恢复';
+    }
+
+    editor.addEventListener('click', event => {
+        const button = event.target.closest('[data-action]');
+        if (!button) return;
+        const item = button.closest('li');
+        if (button.dataset.action === 'move') {
+            (item.parentElement === ranked ? blocked : ranked).append(item);
+            updateMoveButton(item);
+        } else if (button.dataset.action === 'up' && item.previousElementSibling) {
+            item.before(item.previousElementSibling);
+        } else if (button.dataset.action === 'down' && item.nextElementSibling) {
+            item.after(item.nextElementSibling);
+        }
+        button.focus();
+        save.disabled = false;
+    });
+
+    editor.addEventListener('dragstart', event => {
+        dragged = event.target.closest('li');
+        if (!dragged) return;
+        event.dataTransfer.setData('text/plain', '');
+        event.dataTransfer.effectAllowed = 'move';
+        dragged.classList.add('dragging');
+    });
+    editor.addEventListener('dragend', () => {
+        dragged?.classList.remove('dragging');
+        dragged = null;
+    });
+
+    for (const list of [ranked, blocked]) {
+        list.addEventListener('dragover', event => {
+            if (dragged) event.preventDefault();
+        });
+        list.addEventListener('drop', event => {
+            if (!dragged) return;
+            event.preventDefault();
+            const target = event.target.closest('li');
+            if (target === dragged) return;
+            if (target) {
+                const box = target.getBoundingClientRect();
+                if (event.clientY < box.top + box.height / 2) target.before(dragged);
+                else target.after(dragged);
+            } else {
+                list.append(dragged);
+            }
+            updateMoveButton(dragged);
+            save.disabled = false;
+        });
+    }
+
+    editor.addEventListener('submit', () => {
+        const names = list => Array.from(list.children, item => item.querySelector('span').textContent);
+        editor.elements.node_lists.value = JSON.stringify({ranked: names(ranked), blocked: names(blocked)});
+    });
+</script>
+{% endblock %}

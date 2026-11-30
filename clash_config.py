@@ -72,7 +72,7 @@ def node_order_rank(keywords, *names):
                  if any(keyword in name for name in names)), len(keywords))
 
 
-def build_groups(config, names, node_ranks=None):
+def build_groups(config, names, node_ranks=None, *, allow_empty_groups=False):
     groups = []
     for parts in config['groups']:
         name, kind, *items = parts
@@ -116,7 +116,9 @@ def build_groups(config, names, node_ranks=None):
                                         key=node_ranks.__getitem__))
             members = [next(ordered_nodes) if member in node_ranks else member for member in members]
         if not members:
-            raise ClashConfigError('策略组没有可用节点或选项')
+            if not allow_empty_groups:
+                raise ClashConfigError('策略组没有可用节点或选项')
+            members = ['REJECT']
         group = {'name': name, 'type': kind, 'proxies': members}
         if name in ('🎯 全球直连', '🛑 全球拦截'):
             group['hidden'] = True

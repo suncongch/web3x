@@ -26,10 +26,10 @@ from dotenv import dotenv_values, load_dotenv
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
-from clash_config import INCLUDE_PATTERN
+from clash_config import INCLUDE_PATTERN, node_order_rank
 from three_xui import PanelError, ThreeXUI
 from subscription import (SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
-                          extra_urls, panel_subscription_base, public_url)
+                          extra_urls, inventory_nodes, panel_subscription_base, public_url)
 from urllib.parse import quote
 
 import requests
@@ -356,7 +356,7 @@ def current_node_order():
     return tuple(line.strip().casefold() for line in saved_node_order().splitlines() if line.strip())
 
 
-def render_admin_users(filter_pattern=None, filter_error=None, *, node_order=None, order_error=None):
+def render_admin_users(filter_pattern=None, filter_error=None):
     setting = db.session.get(AppSetting, 'node_include_pattern')
     if filter_pattern is None:
         filter_pattern = setting.value if setting is not None else INCLUDE_PATTERN.pattern
@@ -364,8 +364,7 @@ def render_admin_users(filter_pattern=None, filter_error=None, *, node_order=Non
                                       User.can_use_external_nodes, User.can_purchase_without_payment)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
-                           filter_pattern=filter_pattern, filter_error=filter_error,
-                           node_order=saved_node_order() if node_order is None else node_order, order_error=order_error)
+                           filter_pattern=filter_pattern, filter_error=filter_error)
 
 
 def ticket_upload_dir():
@@ -600,27 +599,61 @@ def admin_update_node_filter():
     return redirect(url_for('admin_users'))
 
 
-@app.route('/admin/node-order', methods=['POST'])
+def node_lists():
+    setting = db.session.get(AppSetting, 'subscription_node_lists')
+    if setting is None:
+        return (), frozenset()
+    data = json.loads(setting.value)
+    return tuple(data['ranked']), frozenset(data['blocked'])
+
+
+@app.route('/admin/node-order', methods=['GET', 'POST'])
 def admin_update_node_order():
     username, password_hash = admin_configuration()
     if not admin_authenticated(username, password_hash):
         return redirect(url_for('admin_login'))
-    verify_admin_csrf()
-    value = request.form.get('node_order', '')
-    if len(value.replace('\r\n', '\n')) > 2000:
-        return render_admin_users(node_order=value, order_error='排序关键词不能超过 2000 个字符。'), 400
-    keywords = [line.strip() for line in value.splitlines() if line.strip()]
-    if len({word.casefold() for word in keywords}) != len(keywords):
-        return render_admin_users(node_order=value, order_error='排序关键词不能重复。'), 400
+
+    if request.method == 'POST':
+        verify_admin_csrf()
+        value = request.form.get('node_lists', '')
+        if len(value) > 512_000:
+            abort(400, '节点列表过长')
+        try:
+            data = json.loads(value)
+        except ValueError:
+            abort(400, '节点列表格式无效')
+        if not isinstance(data, dict) or set(data) != {'ranked', 'blocked'} or not all(
+                isinstance(group, list) for group in data.values()):
+            abort(400, '节点列表格式无效')
+        nodes = data['ranked'] + data['blocked']
+        if any(not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 1024
+               for name in nodes) or len(set(nodes)) != len(nodes):
+            abort(400, '节点名称无效或重复')
+        try:
+            db.session.merge(AppSetting(key='subscription_node_lists', value=json.dumps(data, ensure_ascii=False)))
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception('保存订阅节点列表失败')
+            flash('订阅节点列表保存失败，请稍后重试。', 'error')
+        else:
+            flash('订阅节点列表已保存。', 'success')
+        return redirect(url_for('admin_update_node_order'))
+
+    ranked, blocked = node_lists()
+    keywords = current_node_order()
     try:
-        db.session.merge(AppSetting(key='subscription_node_order', value='\n'.join(keywords)))
-        db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        current_app.logger.exception('保存订阅节点排序失败')
-        return render_admin_users(node_order=value, order_error='订阅节点排序保存失败，请稍后重试。'), 500
-    flash('订阅节点排序已更新。', 'success')
-    return redirect(url_for('admin_users'))
+        nodes, warnings = inventory_nodes(ThreeXUI())
+    except PanelError:
+        nodes, warnings = [], ['无法连接 3x-ui 面板。']
+        nodes, extra_warnings = inventory_nodes(None)
+        warnings.extend(extra_warnings)
+    configured = set(ranked) | blocked
+    remaining = [name for name in nodes if name not in configured]
+    if not ranked and keywords:
+        remaining.sort(key=lambda name: node_order_rank(keywords, name))
+    return render_template('admin_node_order.html', ranked=[*ranked, *remaining], blocked=sorted(blocked),
+                           warnings=warnings, csrf_token=admin_csrf_token())
 
 
 @app.route('/admin/users/<int:user_id>/external-nodes', methods=['POST'])
@@ -1468,10 +1501,12 @@ def subscription_content(kind, token):
     try:
         filename = quote(clash_attachment_filename(), safe='') if kind == 'clash' else ''
         include_pattern = current_node_filter_pattern()
+        ranked_nodes, blocked_nodes = node_lists()
         result = build_subscription(ThreeXUI(), user.email, user.username, kind,
                                     include_external_nodes=user.can_use_external_nodes,
                                     include_pattern=include_pattern,
-                                    node_order=current_node_order())
+                                    node_order=current_node_order(), ranked_nodes=ranked_nodes,
+                                    blocked_nodes=blocked_nodes)
     except (SubscriptionError, PanelError, SQLAlchemyError) as exc:
         db.session.rollback()
         app.logger.error('生成订阅失败：%s', exc)
@@ -2238,6 +2273,7 @@ def current_usage_info(user):
     if user is None:
         return None
     try:
+        ranked_nodes, blocked_nodes = node_lists()
         result = build_subscription(
             ThreeXUI(),
             user.email,
@@ -2245,7 +2281,7 @@ def current_usage_info(user):
             'clash',
             include_external_nodes=user.can_use_external_nodes,
             include_pattern=current_node_filter_pattern(),
-            node_order=current_node_order(),
+            node_order=current_node_order(), ranked_nodes=ranked_nodes, blocked_nodes=blocked_nodes,
         )
         # 计算到期时间
         if result.expiry_ms and result.expiry_ms > 0:

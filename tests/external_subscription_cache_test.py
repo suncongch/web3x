@@ -147,3 +147,11 @@ if __name__ == '__main__':
             result = build_subscription(Mock(), 'alice@example.com', 'alice', 'shadowrocket',
                                         node_order=('香港', 'us'))
         self.assertEqual(base64.b64decode(result.content).decode().splitlines(), [vmess, usa, japan, unnamed])
+
+    def test_shadowrocket_blocks_a_primary_node_and_orders_exact_names(self):
+        primary = 'vless://blocked#Japan-alice%40example.com\nvless://first#US\nvless://second#US2'
+        with patch('subscription.panel_subscription', return_value=(primary, 0, 0, 0, 0)):
+            result = build_subscription(Mock(), 'alice@example.com', 'alice', 'shadowrocket',
+                                        ranked_nodes=('US2', 'US'), blocked_nodes={'Japan'})
+        self.assertEqual(base64.b64decode(result.content).decode().splitlines(),
+                         ['vless://second#US2', 'vless://first#US'])

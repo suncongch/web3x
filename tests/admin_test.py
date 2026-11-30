@@ -238,6 +238,21 @@ class AdminTest(unittest.TestCase):
         self.assertEqual(disabled.json, {'success': True, 'enabled': False})
         self.assertFalse(db.session.get(User, self.user_id).can_purchase_without_payment)
 
+    def test_admin_can_save_drag_order_and_blocked_nodes(self):
+        path = '/admin/node-order'
+        self.assertEqual(self.client.get(path).status_code, 302)
+        self.login()
+        with patch('app.inventory_nodes', return_value=(['日本', '香港', '美国'], [])):
+            page = self.client.get(path)
+            self.assertIn('draggable="true"', page.get_data(as_text=True))
+            state = '{"ranked":["香港","日本"],"blocked":["美国"]}'
+            self.assertEqual(self.client.post(path, data={'node_lists': state}).status_code, 400)
+            saved = self.client.post(path, data={'node_lists': state, 'csrf_token': self.csrf(page)})
+            self.assertEqual(saved.status_code, 302)
+            html = self.client.get(path).get_data(as_text=True)
+        self.assertLess(html.index('<span>香港</span>'), html.index('<span>日本</span>'))
+        self.assertLess(html.index('data-group="blocked"'), html.index('<span>美国</span>'))
+
     def test_admin_can_edit_node_filter_and_invalid_regex_is_rejected(self):
         self.login()
         page = self.client.get('/admin')
