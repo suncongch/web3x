@@ -360,16 +360,20 @@ def current_node_order():
     return tuple(line.strip().casefold() for line in saved_node_order().splitlines() if line.strip())
 
 
-def render_admin_users(filter_pattern=None, filter_error=None):
-    setting = db.session.get(AppSetting, 'node_include_pattern')
+def render_admin_dashboard(filter_pattern=None, filter_error=None):
     if filter_pattern is None:
+        setting = db.session.get(AppSetting, 'node_include_pattern')
         filter_pattern = setting.value if setting is not None else INCLUDE_PATTERN.pattern
+    return render_template('admin_dashboard.html', csrf_token=admin_csrf_token(),
+                           filter_pattern=filter_pattern, filter_error=filter_error)
+
+
+def render_admin_users():
     users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
                                       User.can_use_external_nodes, User.can_purchase_without_payment,
                                       User.show_flclash_usage)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
-    return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
-                           filter_pattern=filter_pattern, filter_error=filter_error)
+    return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token())
 
 
 def ticket_upload_dir():
@@ -481,7 +485,7 @@ def admin_login():
     username, password_hash = admin_configuration()
     ticket_id = request.args.get('ticket_id', '')
     destination = (url_for('admin_tickets', ticket_id=ticket_id)
-                   if re.fullmatch(r'[0-9]{1,19}', ticket_id) else url_for('admin_users'))
+                   if re.fullmatch(r'[0-9]{1,19}', ticket_id) else url_for('admin_dashboard'))
     if request.method == 'POST':
         verify_admin_csrf()
         supplied_username = request.form.get('username', '')
@@ -507,6 +511,16 @@ def admin_login():
 
 
 @app.route('/admin')
+def admin_dashboard():
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    if 'page' in request.args:
+        return redirect(url_for('admin_users', page=admin_page_number()))
+    return render_admin_dashboard()
+
+
+@app.route('/admin/users')
 def admin_users():
     username, password_hash = admin_configuration()
     if not admin_authenticated(username, password_hash):
@@ -581,13 +595,13 @@ def admin_update_node_filter():
     verify_admin_csrf()
     pattern = request.form.get('include_pattern', '')
     if not pattern.strip():
-        return render_admin_users(pattern, '筛选条件不能为空。'), 400
+        return render_admin_dashboard(pattern, '筛选条件不能为空。'), 400
     if len(pattern) > 2000:
-        return render_admin_users(pattern, '筛选条件不能超过 2000 个字符。'), 400
+        return render_admin_dashboard(pattern, '筛选条件不能超过 2000 个字符。'), 400
     try:
         re.compile(pattern)
     except re.error as exc:
-        return render_admin_users(pattern, f'正则表达式无效：{exc}'), 400
+        return render_admin_dashboard(pattern, f'正则表达式无效：{exc}'), 400
     setting = db.session.get(AppSetting, 'node_include_pattern')
     if setting is None:
         setting = AppSetting(key='node_include_pattern', value=pattern)
@@ -599,9 +613,9 @@ def admin_update_node_filter():
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('保存节点筛选条件失败')
-        return render_admin_users(pattern, '筛选条件保存失败，请稍后重试。'), 500
+        return render_admin_dashboard(pattern, '筛选条件保存失败，请稍后重试。'), 500
     flash('节点筛选条件已更新。', 'success')
-    return redirect(url_for('admin_users'))
+    return redirect(url_for('admin_dashboard'))
 
 
 def node_lists():
@@ -849,7 +863,7 @@ def admin_refresh_rules():
         flash('分流规则缓存刷新失败，原缓存未改变。请检查服务器日志。', 'error')
     else:
         flash('分流规则缓存刷新成功。', 'success')
-    return redirect(url_for('admin_users'))
+    return redirect(url_for('admin_dashboard'))
 
 
 @app.route('/admin/tickets')

@@ -185,7 +185,10 @@ class AdminTest(unittest.TestCase):
 
     def test_user_and_order_data_are_scoped_and_escaped(self):
         self.login()
-        page = self.client.get('/admin')
+        dashboard = self.client.get('/admin').get_data(as_text=True)
+        self.assertIn('href="/admin/users"', dashboard)
+        self.assertNotIn('alice@example.com', dashboard)
+        page = self.client.get('/admin/users')
         html = page.get_data(as_text=True)
         self.assertIn('&lt;alice&gt;', html)
         self.assertIn('alice@example.com', html)
@@ -198,7 +201,7 @@ class AdminTest(unittest.TestCase):
         self.assertNotIn('plan-b', html)
         self.assertNotIn('private-password-hash', html)
         self.assertEqual(self.client.get('/admin/users/9999/orders').status_code, 404)
-        self.assertEqual(self.client.get('/admin?page=0').status_code, 400)
+        self.assertEqual(self.client.get('/admin/users?page=0').status_code, 400)
         self.assertEqual(self.client.get(f'/admin/users/{self.user_id}/orders?page=bad').status_code, 400)
 
     def test_admin_can_toggle_external_node_access_with_csrf(self):
@@ -207,7 +210,7 @@ class AdminTest(unittest.TestCase):
         path = f'/admin/users/{self.user_id}/external-nodes'
         self.assertEqual(self.client.post(path, data={'enabled': 'true'}).status_code, 302)
         self.login()
-        page = self.client.get('/admin')
+        page = self.client.get('/admin/users')
         csrf_token = self.csrf(page)
         self.assertEqual(self.client.post(path, data={
             'csrf_token': csrf_token, 'enabled': 'invalid',
@@ -217,7 +220,7 @@ class AdminTest(unittest.TestCase):
         })
         self.assertEqual(enabled.status_code, 302)
         self.assertTrue(db.session.get(User, self.user_id).can_use_external_nodes)
-        self.assertIn('checked>', self.client.get('/admin').get_data(as_text=True))
+        self.assertIn('checked>', self.client.get('/admin/users').get_data(as_text=True))
         disabled = self.client.post(path, data={'csrf_token': csrf_token})
         self.assertEqual(disabled.status_code, 302)
         self.assertFalse(db.session.get(User, self.user_id).can_use_external_nodes)
@@ -226,7 +229,7 @@ class AdminTest(unittest.TestCase):
         path = f'/admin/users/{self.user_id}/free-purchase'
         self.assertEqual(self.client.post(path, data={'enabled': 'true'}).status_code, 302)
         self.login()
-        page = self.client.get('/admin')
+        page = self.client.get('/admin/users')
         self.assertIn(path, page.get_data(as_text=True))
         csrf = self.csrf(page)
         self.assertEqual(self.client.post(path, data={'enabled': 'true'}).status_code, 400)
@@ -326,8 +329,8 @@ class AdminTest(unittest.TestCase):
                                  price=1, status='completed'))
         db.session.commit()
         self.login()
-        self.assertIn('下一页', self.client.get('/admin').get_data(as_text=True))
-        self.assertIn('上一页', self.client.get('/admin?page=2').get_data(as_text=True))
+        self.assertIn('下一页', self.client.get('/admin/users').get_data(as_text=True))
+        self.assertIn('上一页', self.client.get('/admin/users?page=2').get_data(as_text=True))
         orders_url = f'/admin/users/{self.user_id}/orders'
         self.assertIn('下一页', self.client.get(orders_url).get_data(as_text=True))
         self.assertIn('上一页', self.client.get(orders_url + '?page=2').get_data(as_text=True))

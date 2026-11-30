@@ -13,6 +13,9 @@
         .card { background: white; padding: 24px; border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.08); }
         a { color: #5145bb; }
         header a { color: white; }
+        header nav { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+        header nav a[aria-current="page"] { font-weight: 700; text-underline-offset: 4px; }
+        header .bar { flex-wrap: wrap; }
         button { border: 0; background: #667eea; color: white; padding: 10px 16px; border-radius: 5px; cursor: pointer; }
         button:hover { background: #5145bb; }
         .table-wrap { overflow-x: auto; }
@@ -31,6 +34,12 @@
     <header>
         <div class="bar">
             <strong>Web3X 管理员</strong>
+            {% if request.endpoint != 'admin_login' %}
+            <nav aria-label="管理员导航">
+                <a href="{{ url_for('admin_dashboard') }}"{% if request.endpoint == 'admin_dashboard' %} aria-current="page"{% endif %}>后台首页</a>
+                <a href="{{ url_for('admin_users') }}"{% if request.endpoint == 'admin_users' %} aria-current="page"{% endif %}>用户管理</a>
+            </nav>
+            {% endif %}
             {% block header_actions %}{% endblock %}
         </div>
     </header>
