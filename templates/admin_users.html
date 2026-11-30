@@ -37,6 +37,19 @@
     </form>
 </section>
 <section class="card" style="margin-bottom: 24px;">
+    <h2>订阅节点排序</h2>
+    <p>每行填写一个节点名称关键词，越靠上越优先。例如按行填写「香港」「日本」「美国」。未匹配的节点排在后面，留空恢复默认排序。</p>
+    <p>适用于 Clash 和 Shadowrocket。保存后，用户刷新订阅即可获取新顺序。</p>
+    {% if order_error %}<p class="error" role="alert">{{ order_error }}</p>{% endif %}
+    <form method="post" action="{{ url_for('admin_update_node_order') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="node-order">节点关键词</label>
+        <textarea id="node-order" name="node_order" rows="5" maxlength="2000"
+                  style="display: block; width: 100%; margin-bottom: 12px; padding: 10px;">{{ node_order }}</textarea>
+        <button type="submit">保存节点排序</button>
+    </form>
+</section>
+<section class="card" style="margin-bottom: 24px;">
     <h2>工单中心</h2>
     <p>查看用户提交的问题描述、图片证据，并更新处理状态。</p>
     <a href="{{ url_for('admin_tickets') }}" style="display: inline-block; margin-top: 8px;">进入工单管理</a>

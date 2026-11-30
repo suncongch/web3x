@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import yaml
+
 from subscription import (RULE_CACHE_RETRY, RULE_CACHE_TTL, SubscriptionError,
                           _rule_cache_retry, build_clash, build_subscription, cached_rule_config)
 
@@ -39,6 +41,15 @@ class RuleCacheTest(unittest.TestCase):
     def fetch(self, url, agent):
         self.assertEqual(agent, 'clash-verge/v2.3.1')
         return {INI_URL: INI, RULE_URL: 'DOMAIN,example.com\n'}[url]
+
+    def test_clash_node_order_keeps_fixed_group_entries(self):
+        source = PRIMARY + '  - {name: 日本 backup, type: ss, server: example.com, port: 443}\n'
+        with patch('subscription.fetch_subscription', side_effect=self.fetch):
+            result = build_clash(source, [], node_order=('香港', '日本'))
+        config = yaml.safe_load(result)
+        names = ['🇭🇰 香港 main', '🇯🇵 日本 backup']
+        self.assertEqual([proxy['name'] for proxy in config['proxies']], names)
+        self.assertEqual(config['proxy-groups'][0]['proxies'], [names[0], 'DIRECT', names[1]])
 
     def test_initial_cache_reuse_and_expiry(self):
         with patch('subscription.fetch_subscription', side_effect=self.fetch) as fetch, \

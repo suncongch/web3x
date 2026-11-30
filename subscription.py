@@ -12,12 +12,12 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import yaml
 
 from clash_config import (ClashConfigError, INCLUDE_PATTERN, build_groups, build_rules,
-                          load_config, parse_config, rename_proxy)
+                          load_config, node_order_rank, parse_config, rename_proxy)
 from three_xui import NoRedirect, PanelError
 
 
@@ -383,7 +383,7 @@ def cached_rule_config(force=False):
             raise SubscriptionError(str(exc)) from exc
 
 
-def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN):
+def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=()):
     all_proxies = list(clash_config(primary)['proxies'])
     for text in extras:
         all_proxies.extend(clash_config(text)['proxies'])
@@ -391,7 +391,7 @@ def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN):
     try:
         cached = _timed('clash_rule_config', cached_rule_config)
         parsed = parse_config(cached['config'])
-        proxies, names = [], set()
+        proxies, names, node_ranks = [], set(), {}
         for proxy in all_proxies:
             if not include_pattern.search(proxy['name']):
                 continue
@@ -402,12 +402,16 @@ def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN):
                 unique = f'{name} ({suffix})'
                 suffix += 1
             names.add(unique)
+            if node_order:
+                node_ranks[unique] = node_order_rank(node_order, proxy['name'], unique)
             proxy['name'] = unique
             proxies.append(proxy)
         if not proxies:
             raise ClashConfigError('没有节点符合 sample 的筛选条件')
+        if node_ranks:
+            proxies.sort(key=lambda proxy: node_ranks[proxy['name']])
         config['proxies'] = proxies
-        config['proxy-groups'] = build_groups(parsed, [proxy['name'] for proxy in proxies])
+        config['proxy-groups'] = build_groups(parsed, [proxy['name'] for proxy in proxies], node_ranks)
         def cached_rule(url):
             try:
                 return cached['rules'][url]
@@ -434,6 +438,21 @@ def parse_links(text):
     if not links or any('://' not in link or any(c.isspace() for c in link) for link in links):
         raise SubscriptionError('节点订阅格式无效')
     return links
+
+
+def link_node_name(link):
+    _, _, fragment = link.partition('#')
+    if fragment:
+        return unquote(fragment)
+    if link.startswith('vmess://'):
+        payload = link[8:].partition('?')[0]
+        try:
+            data = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+        except (ValueError, binascii.Error):
+            return ''
+        if isinstance(data, dict) and isinstance(data.get('ps'), str):
+            return data['ps']
+    return ''
 
 
 def validate_client(panel, email, username):
@@ -481,17 +500,19 @@ def panel_subscription(panel, email, username, kind):
 
 
 def build_subscription(panel, email, username, kind, *, include_external_nodes=False,
-                       include_pattern=INCLUDE_PATTERN):
+                       include_pattern=INCLUDE_PATTERN, node_order=()):
     urls = extra_urls() if include_external_nodes else []
     primary, expiry, upload, download, total = panel_subscription(panel, email, username, kind)
     agent = 'clash-verge/v2.3.1' if kind == 'clash' else 'Shadowrocket'
     sources = [_timed(f'extra_source_{index}', cached_extra_subscription, url, kind, agent)
                for index, url in enumerate(urls, start=1)]
     if kind == 'clash':
-        content = _timed('clash_render', build_clash, primary, sources, include_pattern)
+        content = _timed('clash_render', build_clash, primary, sources, include_pattern, node_order)
         return SubscriptionResult(content, expiry, upload, download, total)
     links = parse_links(primary)
     for text in sources:
         links.extend(parse_links(text))
+    if node_order:
+        links.sort(key=lambda link: node_order_rank(node_order, link_node_name(link)))
     return SubscriptionResult(base64.b64encode('\n'.join(links).encode('utf-8')).decode('ascii'),
                               expiry, upload, download, total)

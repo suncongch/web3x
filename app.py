@@ -347,7 +347,16 @@ def current_node_filter_pattern():
         raise SubscriptionError('节点筛选条件无效，请联系管理员') from exc
 
 
-def render_admin_users(filter_pattern=None, filter_error=None):
+def saved_node_order():
+    setting = db.session.get(AppSetting, 'subscription_node_order')
+    return setting.value if setting else ''
+
+
+def current_node_order():
+    return tuple(line.strip().casefold() for line in saved_node_order().splitlines() if line.strip())
+
+
+def render_admin_users(filter_pattern=None, filter_error=None, *, node_order=None, order_error=None):
     setting = db.session.get(AppSetting, 'node_include_pattern')
     if filter_pattern is None:
         filter_pattern = setting.value if setting is not None else INCLUDE_PATTERN.pattern
@@ -355,7 +364,8 @@ def render_admin_users(filter_pattern=None, filter_error=None):
                                       User.can_use_external_nodes, User.can_purchase_without_payment)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=25, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
-                           filter_pattern=filter_pattern, filter_error=filter_error)
+                           filter_pattern=filter_pattern, filter_error=filter_error,
+                           node_order=saved_node_order() if node_order is None else node_order, order_error=order_error)
 
 
 def ticket_upload_dir():
@@ -587,6 +597,29 @@ def admin_update_node_filter():
         current_app.logger.exception('保存节点筛选条件失败')
         return render_admin_users(pattern, '筛选条件保存失败，请稍后重试。'), 500
     flash('节点筛选条件已更新。', 'success')
+    return redirect(url_for('admin_users'))
+
+
+@app.route('/admin/node-order', methods=['POST'])
+def admin_update_node_order():
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    verify_admin_csrf()
+    value = request.form.get('node_order', '')
+    if len(value.replace('\r\n', '\n')) > 2000:
+        return render_admin_users(node_order=value, order_error='排序关键词不能超过 2000 个字符。'), 400
+    keywords = [line.strip() for line in value.splitlines() if line.strip()]
+    if len({word.casefold() for word in keywords}) != len(keywords):
+        return render_admin_users(node_order=value, order_error='排序关键词不能重复。'), 400
+    try:
+        db.session.merge(AppSetting(key='subscription_node_order', value='\n'.join(keywords)))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存订阅节点排序失败')
+        return render_admin_users(node_order=value, order_error='订阅节点排序保存失败，请稍后重试。'), 500
+    flash('订阅节点排序已更新。', 'success')
     return redirect(url_for('admin_users'))
 
 
@@ -1437,7 +1470,8 @@ def subscription_content(kind, token):
         include_pattern = current_node_filter_pattern()
         result = build_subscription(ThreeXUI(), user.email, user.username, kind,
                                     include_external_nodes=user.can_use_external_nodes,
-                                    include_pattern=include_pattern)
+                                    include_pattern=include_pattern,
+                                    node_order=current_node_order())
     except (SubscriptionError, PanelError, SQLAlchemyError) as exc:
         db.session.rollback()
         app.logger.error('生成订阅失败：%s', exc)
@@ -2211,6 +2245,7 @@ def current_usage_info(user):
             'clash',
             include_external_nodes=user.can_use_external_nodes,
             include_pattern=current_node_filter_pattern(),
+            node_order=current_node_order(),
         )
         # 计算到期时间
         if result.expiry_ms and result.expiry_ms > 0:

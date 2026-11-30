@@ -136,3 +136,14 @@ class ExternalSubscriptionCacheTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+    def test_shadowrocket_orders_fragment_and_vmess_names(self):
+        vmess = 'vmess://' + base64.b64encode(json.dumps({'ps': '香港'}).encode()).decode()
+        japan = 'vless://node#%E6%97%A5%E6%9C%AC'
+        usa = 'vless://node#US'
+        unnamed = 'ss://node'
+        with patch('subscription.panel_subscription',
+                   return_value=('\n'.join((japan, unnamed, vmess, usa)), 0, 0, 0, 0)):
+            result = build_subscription(Mock(), 'alice@example.com', 'alice', 'shadowrocket',
+                                        node_order=('香港', 'us'))
+        self.assertEqual(base64.b64decode(result.content).decode().splitlines(), [vmess, usa, japan, unnamed])

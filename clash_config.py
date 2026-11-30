@@ -66,7 +66,13 @@ def rename_proxy(name, config):
     return name
 
 
-def build_groups(config, names):
+def node_order_rank(keywords, *names):
+    names = tuple(name.casefold() for name in names)
+    return next((index for index, keyword in enumerate(keywords)
+                 if any(keyword in name for name in names)), len(keywords))
+
+
+def build_groups(config, names, node_ranks=None):
     groups = []
     for parts in config['groups']:
         name, kind, *items = parts
@@ -105,6 +111,10 @@ def build_groups(config, names):
                 return 4
             return 99
         members.sort(key=rank)
+        if node_ranks:
+            ordered_nodes = iter(sorted((member for member in members if member in node_ranks),
+                                        key=node_ranks.__getitem__))
+            members = [next(ordered_nodes) if member in node_ranks else member for member in members]
         if not members:
             raise ClashConfigError('策略组没有可用节点或选项')
         group = {'name': name, 'type': kind, 'proxies': members}
