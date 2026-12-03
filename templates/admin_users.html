@@ -18,11 +18,14 @@
     <p><a href="{{ url_for('admin_inbounds') }}">设置默认入站</a></p>
     <div class="table-wrap">
         <table>
-            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>外部节点</th><th>免付款购买</th><th>FlClash</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
+            <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>流量（剩余 / 总量）</th><th>到期时间（北京时间）</th><th>外部节点</th><th>免付款购买</th><th>FlClash</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
             <tbody>
                 {% for user in users.items %}
                 <tr>
                     <td>{{ user.id }}</td><td>{{ user.username }}</td><td>{{ user.email }}</td>
+                    {% set stats = usage.get(user.id) %}
+                    <td>{{ stats.traffic if stats else '未开通' }}</td>
+                    <td>{{ stats.expiry if stats else '—' }}</td>
                     {% for endpoint, enabled, label in (
                         ('admin_update_external_nodes', user.can_use_external_nodes, '允许使用'),
                         ('admin_update_free_purchase', user.can_purchase_without_payment, '允许免付款'),
@@ -45,7 +48,7 @@
                     <td><a href="{{ url_for('admin_delete_user', user_id=user.id) }}" style="color: #9b2c2c;">删除用户</a></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="9">当前页面没有用户。</td></tr>
+                <tr><td colspan="11">当前页面没有用户。</td></tr>
                 {% endfor %}
             </tbody>
         </table>

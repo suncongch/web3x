@@ -16,7 +16,7 @@ import string
 import hashlib
 import hmac
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from email.errors import MessageError
 from email.headerregistry import Address
@@ -373,7 +373,54 @@ def render_admin_users():
                                       User.can_use_external_nodes, User.can_purchase_without_payment,
                                       User.show_flclash_usage)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=10, error_out=False))
-    return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token())
+    return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
+                           usage=admin_user_usage(users.items))
+
+
+def admin_user_usage(users):
+    if not users:
+        return {}
+    try:
+        panel = ThreeXUI()
+        panel.login()
+        clients = panel.list_clients()
+    except PanelError:
+        current_app.logger.warning('无法读取管理员用户列表的 3x-ui 流量信息')
+        return dict.fromkeys((user.id for user in users), {'traffic': '获取失败', 'expiry': '获取失败'})
+
+    users_by_identity = {(user.email, user.username): user.id for user in users}
+    usage = {}
+    china_time = timezone(timedelta(hours=8))
+    for client in clients:
+        key = (client['email'], client.get('comment'))
+        if not isinstance(key[1], str) or key not in users_by_identity:
+            continue
+        traffic = client.get('traffic')
+        total = client.get('totalGB')
+        counters = [traffic.get(key) for key in ('up', 'down')] if isinstance(traffic, dict) else []
+        traffic_label = '获取失败'
+        if type(total) is int and total >= 0:
+            if len(counters) == 2 and all(type(amount) is int and amount >= 0 for amount in counters):
+                used = sum(counters)
+                remaining = format_bytes(max(0, total - used)) if total else '不限'
+                quota = format_bytes(total) if total else '不限'
+                traffic_label = f'{remaining} / {quota}（已用 {format_bytes(used)}）'
+            elif total == 0:
+                traffic_label = '不限'
+        expiry = client.get('expiryTime')
+        expiry_label = '获取失败'
+        if type(expiry) is int:
+            if expiry > 0:
+                try:
+                    expiry_label = datetime.fromtimestamp(expiry / 1000, china_time).strftime('%Y-%m-%d %H:%M')
+                except (OverflowError, OSError, ValueError):
+                    pass
+            elif expiry == 0:
+                expiry_label = '长期有效'
+            else:
+                expiry_label = '暂无到期时间'
+        usage[users_by_identity[key]] = {'traffic': traffic_label, 'expiry': expiry_label}
+    return usage
 
 
 def ticket_upload_dir():
