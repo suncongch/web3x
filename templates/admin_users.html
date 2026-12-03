@@ -35,11 +35,9 @@
                     <td>
                         <form class="user-permission" method="post" action="{{ url_for(endpoint, user_id=user.id) }}">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                            <label>
-                                <input type="checkbox" name="enabled" value="true" style="display: inline; width: auto;" {% if enabled %}checked{% endif %}>
-                                {{ label }}
-                            </label>
-                            <span role="status" data-save-status></span>
+                            <input type="checkbox" name="enabled" value="true" aria-label="{{ label }}：{{ user.username }}"
+                                   style="display: inline; width: auto;" {% if enabled %}checked{% endif %}>
+                            <span role="status" data-save-status style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);"></span>
                             <noscript><button type="submit">保存</button></noscript>
                         </form>
                     </td>
@@ -70,6 +68,7 @@
             const body = new FormData(form);
             checkbox.disabled = true;
             status.textContent = '保存中…';
+            form.removeAttribute('title');
             try {
                 const response = await fetch(form.action, {
                     method: 'POST',
@@ -91,6 +90,7 @@
             } catch (error) {
                 checkbox.checked = previous;
                 status.textContent = error.message || '未能确认保存结果，请刷新页面核对。';
+                form.title = status.textContent;
             } finally {
                 checkbox.disabled = false;
             }
