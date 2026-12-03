@@ -1,5 +1,6 @@
 {% extends "admin_base.html" %}
 {% block title %}用户管理{% endblock %}
+{% block main_attributes %} class="admin-users"{% endblock %}
 {% block header_actions %}
 <form method="post" action="{{ url_for('admin_logout') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

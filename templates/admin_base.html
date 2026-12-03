@@ -10,6 +10,7 @@
         header { background: #2d3748; color: white; padding: 18px 24px; }
         header .bar { max-width: 1100px; margin: auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
         main { max-width: 1100px; margin: 32px auto; padding: 0 20px; }
+        main.admin-users { max-width: 1440px; }
         .card { background: white; padding: 24px; border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.08); }
         a { color: #5145bb; }
         header a { color: white; }
@@ -43,6 +44,6 @@
             {% block header_actions %}{% endblock %}
         </div>
     </header>
-    <main>{% block content %}{% endblock %}</main>
+    <main{% block main_attributes %}{% endblock %}>{% block content %}{% endblock %}</main>
 </body>
 </html>
