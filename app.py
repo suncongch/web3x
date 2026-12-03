@@ -404,7 +404,7 @@ def admin_user_usage(users):
                 used = sum(counters)
                 remaining = format_bytes(max(0, total - used)) if total else '不限'
                 quota = format_bytes(total) if total else '不限'
-                traffic_label = f'{remaining} / {quota}（已用 {format_bytes(used)}）'
+                traffic_label = f'{remaining} / {quota}'
             elif total == 0:
                 traffic_label = '不限'
         expiry = client.get('expiryTime')
