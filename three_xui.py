@@ -378,7 +378,8 @@ class ThreeXUI:
                     raise
 
         try:
-            self.request('/panel/api/clients/update/' + encoded_email, {'email': email, **renewal})
+            self.request('/panel/api/clients/update/' + encoded_email,
+                         {'email': email, 'comment': username, **renewal})
         except PanelRequestError:
             confirmed = self.find_client(username, email)
             if confirmed is not None and all(confirmed.get(key) == value for key, value in renewal.items()):
