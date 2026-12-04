@@ -137,12 +137,12 @@ PURCHASE_PLANS = {
         'extend_days': 30,
     },
     'Web 入门套件': {
-        'price_cents': 900,
+        'price_cents': 1200,
         'activate_total_gb': 100,
         'extend_days': 31,
     },
     'web 高级套件': {
-        'price_cents': 2400,
+        'price_cents': 3000,
         'activate_total_gb': 100,
         'extend_days': 92,
     },

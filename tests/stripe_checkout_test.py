@@ -61,7 +61,7 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json
 
-    def webhook(self, reference, *, amount=900, paid=True, signed=True, livemode=False):
+    def webhook(self, reference, *, amount=1200, paid=True, signed=True, livemode=False):
         body = json.dumps({
             'id': 'evt_test', 'object': 'event', 'type': 'checkout.session.completed',
             'livemode': livemode,
@@ -78,7 +78,7 @@ class StripeCheckoutTest(unittest.TestCase):
         first = self.make_payment()
         self.assertEqual(first, self.make_payment())
         self.checkout.assert_called_once()
-        self.assertEqual(self.checkout.call_args.kwargs['amount'], 900)
+        self.assertEqual(self.checkout.call_args.kwargs['amount'], 1200)
         self.assertEqual(first['checkout_url'], CHECKOUT_URL)
         self.assertTrue(first['qr'].startswith('data:image/svg+xml;base64,'))
         self.activate.assert_not_called()
@@ -139,13 +139,14 @@ class StripeCheckoutTest(unittest.TestCase):
         mobile = purchase(True, 'web 高级套件')
         self.assertEqual(mobile.status_code, 200)
         self.assertEqual(mobile.json['fields']['method'], 'alipay.trade.wap.pay')
+        self.assertEqual(json.loads(mobile.json['fields']['biz_content'])['total_amount'], '30.00')
         self.assertIn('alipaydev.com', mobile.json['action'])
         self.assertIn('provider=alipay', mobile.json['fields']['return_url'])
         reference = desktop.json['payment_id']
         status_url = f'/api/purchase/status/{reference}'
         self.assertEqual(self.client_for(self.other_id).get(status_url).status_code, 404)
 
-        def notify(amount='9.00', valid=True):
+        def notify(amount='12.00', valid=True):
             fields = {
                 'app_id': '12345', 'seller_id': '67890', 'out_trade_no': reference,
                 'trade_no': '2026113000000001', 'trade_status': 'TRADE_SUCCESS', 'total_amount': amount,
@@ -189,7 +190,7 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(first.json, start().json)
         self.assertTrue(first.json['qr'].startswith('data:image/svg+xml;base64,'))
         self.assertNotIn('checkout_url', first.json)
-        self.assertEqual(intent.call_args.kwargs['amount'], 900)
+        self.assertEqual(intent.call_args.kwargs['amount'], 1200)
         self.assertEqual(intent.call_args.kwargs['intent_id'], intent_id)
         self.checkout.assert_not_called()
         reference = first.json['payment_id']
@@ -210,9 +211,9 @@ class StripeCheckoutTest(unittest.TestCase):
                                     headers={'Stripe-Signature': f't={timestamp},v1={sig}'})
 
         self.assertEqual(notify(1).status_code, 400)
-        self.assertEqual(notify(900, 'pi_wrong').status_code, 400)
-        self.assertEqual(notify(900).status_code, 200)
-        self.assertEqual(notify(900).status_code, 200)
+        self.assertEqual(notify(1200, 'pi_wrong').status_code, 400)
+        self.assertEqual(notify(1200).status_code, 200)
+        self.assertEqual(notify(1200).status_code, 200)
         self.assertEqual(self.client.get(f'/api/purchase/status/{reference}').json['status'], 'test_completed')
         self.activate.assert_not_called()
 
