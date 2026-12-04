@@ -50,6 +50,7 @@ class PlanRenewalTest(unittest.TestCase):
                 self.set_plan(NOW + 10 * DAY_MS, old_quota * GIB, 20 * GIB)
                 self.renew()
                 self.panel.request.assert_called_once_with(UPDATE, {
+                    'email': EMAIL,
                     'expiryTime': NOW + 41 * DAY_MS,
                     'totalGB': max(old_quota, 100) * GIB,
                     'enable': True,
@@ -63,7 +64,7 @@ class PlanRenewalTest(unittest.TestCase):
                 self.renew()
                 self.assertEqual(self.panel.request.call_args_list, [
                     call(RESET, {}),
-                    call(UPDATE, {'expiryTime': NOW + 31 * DAY_MS, 'totalGB': 100 * GIB, 'enable': True}),
+                    call(UPDATE, {'email': EMAIL, 'expiryTime': NOW + 31 * DAY_MS, 'totalGB': 100 * GIB, 'enable': True}),
                 ])
 
     def test_failed_plan_update_restores_usage_when_old_plan_is_confirmed(self):
