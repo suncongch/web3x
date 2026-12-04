@@ -32,7 +32,7 @@ class PlanRenewalTest(unittest.TestCase):
         self.panel.get_client_traffic.return_value = {'up': used, 'down': 0}
 
     def renew(self):
-        self.panel.ensure_client_plan('alice', EMAIL, activate_total_gb=100, extend_days=31,
+        self.panel.ensure_client_plan('alice', EMAIL, activate_total_gb=100, extend_days=31, traffic_reset_day=31,
                                       allowed_inbound_ids={2})
 
     def test_first_purchase_uses_new_quota_and_selected_inbound(self):
@@ -40,7 +40,7 @@ class PlanRenewalTest(unittest.TestCase):
         self.renew()
         self.panel.create_client.assert_called_once_with(
             'alice', EMAIL, False, expiry_time=NOW + 31 * DAY_MS,
-            total_gb=100 * GIB, allowed_inbound_ids={2},
+            total_gb=100 * GIB, allowed_inbound_ids={2}, traffic_reset_day=31,
         )
 
     def test_active_plan_accumulates_time_and_uses_larger_total_without_reset(self):
@@ -53,7 +53,7 @@ class PlanRenewalTest(unittest.TestCase):
                     'email': EMAIL, 'comment': 'alice',
                     'expiryTime': NOW + 41 * DAY_MS,
                     'totalGB': max(old_quota, 100) * GIB,
-                    'enable': True,
+                    'enable': True, 'trafficReset': 'monthly', 'trafficResetDay': 31,
                 })
 
     def test_expired_and_exhausted_plans_start_new_period_with_fresh_quota(self):
@@ -64,7 +64,8 @@ class PlanRenewalTest(unittest.TestCase):
                 self.renew()
                 self.assertEqual(self.panel.request.call_args_list, [
                     call(RESET, {}),
-                    call(UPDATE, {'email': EMAIL, 'comment': 'alice', 'expiryTime': NOW + 31 * DAY_MS, 'totalGB': 100 * GIB, 'enable': True}),
+                    call(UPDATE, {'email': EMAIL, 'comment': 'alice', 'expiryTime': NOW + 31 * DAY_MS, 'totalGB': 100 * GIB, 'enable': True,
+                                  'trafficReset': 'monthly', 'trafficResetDay': 31}),
                 ])
 
     def test_failed_plan_update_restores_usage_when_old_plan_is_confirmed(self):
@@ -80,7 +81,8 @@ class PlanRenewalTest(unittest.TestCase):
         old_plan = self.panel.find_client.return_value
         self.panel.find_client.side_effect = [
             old_plan,
-            dict(old_plan, expiryTime=expiry + 31 * DAY_MS, totalGB=100 * GIB),
+            dict(old_plan, expiryTime=expiry + 31 * DAY_MS, totalGB=100 * GIB,
+                 trafficReset='monthly', trafficResetDay=31),
         ]
         self.panel.request.side_effect = PanelRequestError('response lost')
         self.renew()

@@ -162,7 +162,7 @@ class ThreeXUI:
             raise PanelError('面板未完成全部入站变更，请核对当前入站后重试')
 
     def create_client(self, username, email, generated_email=False, *, expiry_time=None, total_gb=None,
-                      allowed_inbound_ids=None):
+                      allowed_inbound_ids=None, traffic_reset_day=None):
         self.login()
         inbound_ids = [inbound['id'] for inbound in self.list_inbounds()
                        if inbound['enable'] and (allowed_inbound_ids is None or inbound['id'] in allowed_inbound_ids)]
@@ -193,6 +193,8 @@ class ThreeXUI:
             'totalGB': 0 * 1024 ** 3 if total_gb is None else total_gb,
             'expiryTime': int((time.time() + 30 * 24 * 60 * 60) * 1000) if expiry_time is None else expiry_time,
         }
+        if traffic_reset_day is not None:
+            client.update(trafficReset='monthly', trafficResetDay=traffic_reset_day)
         successful = 0
         for inbound_id in inbound_ids:
             try:
@@ -336,12 +338,14 @@ class ThreeXUI:
             ):
                 raise
 
-    def ensure_client_plan(self, username, email, *, activate_total_gb, extend_days,
+    def ensure_client_plan(self, username, email, *, activate_total_gb, extend_days, traffic_reset_day,
                            allowed_inbound_ids=None):
         if type(activate_total_gb) is not int or activate_total_gb <= 0:
             raise ValueError('activate_total_gb 必须为正整数')
         if type(extend_days) is not int or extend_days <= 0:
             raise ValueError('extend_days 必须为正整数')
+        if type(traffic_reset_day) is not int or not 1 <= traffic_reset_day <= 31:
+            raise ValueError('traffic_reset_day 必须在 1 至 31 之间')
 
         self.login()
         target = self.find_client(username, email)
@@ -350,7 +354,7 @@ class ThreeXUI:
         new_quota = activate_total_gb * 1024 ** 3
         if target is None:
             self.create_client(username, email, False, expiry_time=now_ms + duration_ms, total_gb=new_quota,
-                               allowed_inbound_ids=allowed_inbound_ids)
+                               allowed_inbound_ids=allowed_inbound_ids, traffic_reset_day=traffic_reset_day)
             return
         if not self.client_inbound_ids(target):
             raise PanelError('当前客户端没有可用入站，请联系管理员')
@@ -366,6 +370,8 @@ class ThreeXUI:
                        'totalGB': max(quota, new_quota) if quota else 0, 'enable': True}
         else:
             renewal = {'expiryTime': now_ms + duration_ms, 'totalGB': new_quota, 'enable': True}
+
+        renewal.update(trafficReset='monthly', trafficResetDay=traffic_reset_day)
 
         encoded_email = quote(email, safe='')
         reset_usage = not current_plan_active and used > 0

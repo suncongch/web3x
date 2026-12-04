@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from datetime import datetime
 import unittest
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ from flask import Flask
 
 from alipay_checkout import signing_content
 
-from app import Order, User, app, db
+from app import Order, User, app, apply_purchase_plan, db
 from three_xui import PanelError
 
 
@@ -246,3 +247,16 @@ class StripeCheckoutTest(unittest.TestCase):
         user.can_purchase_without_payment = False
         db.session.commit()
         self.assertEqual(purchase(self.client).status_code, 403)
+
+    def test_traffic_reset_uses_first_purchase_beijing_date_on_renewal(self):
+        user = db.session.get(User, self.user_id)
+        with patch('app.ThreeXUI') as panel:
+            first_purchase = datetime(2026, 12, 4, 16, 30)
+            product = 'Web 入门套件'
+            apply_purchase_plan(user, product, first_purchase)
+            self.assertEqual(panel.return_value.ensure_client_plan.call_args.kwargs['traffic_reset_day'], 5)
+            db.session.add(Order(user_id=user.id, product_name=product, price=12, status='cancelled',
+                                 created_at=first_purchase))
+            db.session.commit()
+            apply_purchase_plan(user, product, datetime(2027, 1, 12, 1, 0))
+            self.assertEqual(panel.return_value.ensure_client_plan.call_args.kwargs['traffic_reset_day'], 5)

@@ -277,17 +277,22 @@ def store_inbounds(key, ids):
         setting.value = value
 
 
-def apply_purchase_plan(user, product_name):
+def apply_purchase_plan(user, product_name, purchased_at):
     plan = PURCHASE_PLANS[product_name]
     panel = ThreeXUI()
     allowed = configured_inbounds(f'user_inbounds_{user.id}')
     if allowed is None:
         allowed = configured_inbounds(DEFAULT_INBOUNDS_KEY)
+    first_purchase = (Order.query.filter(Order.user_id == user.id, Order.status.in_(('completed', 'cancelled')))
+                      .order_by(Order.created_at, Order.id).first())
+    first_purchase_at = min(purchased_at, first_purchase.created_at) if first_purchase else purchased_at
+    purchase_day = first_purchase_at.replace(tzinfo=timezone.utc).astimezone(timezone(timedelta(hours=8))).day
     panel.ensure_client_plan(
         user.username,
         user.email,
         activate_total_gb=plan['activate_total_gb'],
         extend_days=plan['extend_days'],
+        traffic_reset_day=purchase_day,
         allowed_inbound_ids=allowed,
     )
 
@@ -2378,13 +2383,12 @@ def activate_claimed_order(user_id, order_id, name, *, stripe_sandbox=False):
         db.session.commit()
         return
     try:
-        apply_purchase_plan(user, name)
+        apply_purchase_plan(user, name, order.created_at)
     except PanelError as exc:
         current_app.logger.error('套餐开通待核对：order_id=%s error_type=%s', order_id, type(exc).__name__)
         order.status = 'payment_review'
     else:
         order.status = 'completed'
-        order.created_at = datetime.utcnow()
     db.session.commit()
 
 
