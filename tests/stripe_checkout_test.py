@@ -19,8 +19,9 @@ from app import Order, User, app, db
 from three_xui import PanelError
 
 
-SECRET = 'whsec_local_test'
-CHECKOUT_URL = 'https://checkout.stripe.com/g/pay/cs_test_checkout'
+SECRET = 'whsec_local_live_fixture'
+SANDBOX_SECRET = 'whsec_local_test_fixture'
+CHECKOUT_URL = 'https://checkout.stripe.com/g/pay/cs_live_checkout'
 
 
 class StripeCheckoutTest(unittest.TestCase):
@@ -34,7 +35,8 @@ class StripeCheckoutTest(unittest.TestCase):
                                       defaults=rule.defaults, methods=rule.methods)
         self.enterContext(self.app.app_context())
         self.enterContext(patch.dict(os.environ, {
-            'STRIPE_SECRET_KEY': 'sk_test_fixture', 'STRIPE_WEBHOOK_SECRET': SECRET,
+            'STRIPE_SECRET_KEY': 'sk_live_fixture', 'STRIPE_WEBHOOK_SECRET': SECRET,
+            'STRIPE_SANDBOX_SECRET_KEY': 'sk_test_fixture', 'STRIPE_SANDBOX_WEBHOOK_SECRET': SANDBOX_SECRET,
             'PUBLIC_BASE_URL': 'https://example.test',
         }))
         db.create_all()
@@ -45,7 +47,7 @@ class StripeCheckoutTest(unittest.TestCase):
         self.user_id, self.other_id = alice.id, bob.id
         self.client = self.client_for(self.user_id)
         self.checkout = self.enterContext(patch('app.create_checkout', return_value={
-            'id': 'cs_test_checkout', 'url': CHECKOUT_URL, 'expires_at': int(time.time()) + 3600, 'livemode': False,
+            'id': 'cs_live_checkout', 'url': CHECKOUT_URL, 'expires_at': int(time.time()) + 3600, 'livemode': True,
         }))
         self.activate = self.enterContext(patch('app.apply_purchase_plan'))
 
@@ -61,11 +63,11 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json
 
-    def webhook(self, reference, *, amount=1200, paid=True, signed=True, livemode=False):
+    def webhook(self, reference, *, amount=1200, paid=True, signed=True, livemode=True):
         body = json.dumps({
             'id': 'evt_test', 'object': 'event', 'type': 'checkout.session.completed',
             'livemode': livemode,
-            'data': {'object': {'id': 'cs_test_checkout', 'object': 'checkout.session',
+            'data': {'object': {'id': 'cs_live_checkout', 'object': 'checkout.session',
                                 'client_reference_id': reference, 'mode': 'payment', 'currency': 'cny',
                                 'amount_total': amount, 'payment_status': 'paid' if paid else 'unpaid'}},
         })
@@ -92,7 +94,7 @@ class StripeCheckoutTest(unittest.TestCase):
         reference = self.make_payment()['payment_id']
         self.assertEqual(self.webhook(reference, signed=False).status_code, 400)
         self.assertEqual(self.webhook(reference, amount=1).status_code, 400)
-        self.assertEqual(self.webhook(reference, livemode=True).status_code, 400)
+        self.assertEqual(self.webhook(reference, livemode=False).status_code, 400)
         self.assertEqual(self.webhook(reference, paid=False).status_code, 200)
         self.activate.assert_not_called()
         self.assertEqual(self.webhook(reference).status_code, 200)
@@ -165,6 +167,8 @@ class StripeCheckoutTest(unittest.TestCase):
         self.activate.assert_not_called()
 
     def test_wechat_qr_and_signed_test_payment(self):
+        db.session.get(User, self.user_id).stripe_sandbox = True
+        db.session.commit()
         intent_id = 'pi_wechat_fixture'
         intent = self.enterContext(patch('app.wechat_intent'))
 
@@ -190,12 +194,13 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(first.json, start().json)
         self.assertTrue(first.json['qr'].startswith('data:image/svg+xml;base64,'))
         self.assertNotIn('checkout_url', first.json)
+        self.assertEqual(intent.call_args.args[0], 'sk_test_fixture')
         self.assertEqual(intent.call_args.kwargs['amount'], 1200)
         self.assertEqual(intent.call_args.kwargs['intent_id'], intent_id)
         self.checkout.assert_not_called()
         reference = first.json['payment_id']
 
-        def notify(received, transaction_id=intent_id):
+        def notify(received, transaction_id=intent_id, signing_secret=SANDBOX_SECRET):
             body = json.dumps({
                 'id': 'evt_wechat_fixture', 'object': 'event', 'type': 'payment_intent.succeeded',
                 'livemode': False,
@@ -206,10 +211,11 @@ class StripeCheckoutTest(unittest.TestCase):
                                     'amount': received, 'amount_received': received}},
             })
             timestamp = int(time.time())
-            sig = hmac.new(SECRET.encode(), f'{timestamp}.{body}'.encode(), hashlib.sha256).hexdigest()
+            sig = hmac.new(signing_secret.encode(), f'{timestamp}.{body}'.encode(), hashlib.sha256).hexdigest()
             return self.client.post('/api/stripe/webhook', data=body, content_type='application/json',
                                     headers={'Stripe-Signature': f't={timestamp},v1={sig}'})
 
+        self.assertEqual(notify(1200, signing_secret=SECRET).status_code, 400)
         self.assertEqual(notify(1).status_code, 400)
         self.assertEqual(notify(1200, 'pi_wrong').status_code, 400)
         self.assertEqual(notify(1200).status_code, 200)

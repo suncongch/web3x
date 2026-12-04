@@ -68,6 +68,7 @@ class User(db.Model):
     can_use_external_nodes = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     can_purchase_without_payment = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     show_flclash_usage = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    stripe_sandbox = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     deleted_at = db.Column(db.DateTime, nullable=True)
     session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
 
@@ -92,6 +93,7 @@ class StripePayment(db.Model):
     order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True)
     checkout_session_id = db.Column(db.String(255), unique=True)
     checkout_url = db.Column(db.Text)
+    livemode = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     expires_at = db.Column(db.Integer, nullable=False)
     order = db.relationship('Order')
 
@@ -239,6 +241,12 @@ with app.app_context(), db.engine.begin() as connection:
     if 'show_flclash_usage' not in user_columns:
         connection.exec_driver_sql(
             'ALTER TABLE user ADD COLUMN show_flclash_usage BOOLEAN NOT NULL DEFAULT 0')
+    if 'stripe_sandbox' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN stripe_sandbox BOOLEAN NOT NULL DEFAULT 0')
+    stripe_columns = {column['name'] for column in inspect(connection).get_columns('stripe_payment')}
+    if 'livemode' not in stripe_columns:
+        connection.exec_driver_sql('ALTER TABLE stripe_payment ADD COLUMN livemode BOOLEAN NOT NULL DEFAULT 0')
+        connection.exec_driver_sql("UPDATE stripe_payment SET livemode=1 WHERE checkout_session_id GLOB 'cs_live_*'")
     order_columns = {column['name'] for column in inspect(connection).get_columns('order')}
     if 'direct_purchase_key' not in order_columns:
         connection.exec_driver_sql('ALTER TABLE "order" ADD COLUMN direct_purchase_key VARCHAR(36)')
@@ -371,7 +379,7 @@ def render_admin_dashboard(filter_pattern=None, filter_error=None):
 def render_admin_users():
     users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
                                       User.can_use_external_nodes, User.can_purchase_without_payment,
-                                      User.show_flclash_usage)
+                                      User.show_flclash_usage, User.stripe_sandbox)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=10, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
                            usage=admin_user_usage(users.items))
@@ -750,6 +758,11 @@ def admin_update_flclash_usage(user_id):
     return update_admin_user_permission(user_id, 'show_flclash_usage', 'FlClash 信息显示')
 
 
+@app.route('/admin/users/<int:user_id>/stripe-sandbox', methods=['POST'])
+def admin_update_stripe_sandbox(user_id):
+    return update_admin_user_permission(user_id, 'stripe_sandbox', 'Stripe 测试模式')
+
+
 def update_admin_user_permission(user_id, field, label):
     username, password_hash = admin_configuration()
     if not admin_authenticated(username, password_hash):
@@ -828,6 +841,7 @@ def erase_user_records(user):
     user.can_use_external_nodes = False
     user.can_purchase_without_payment = False
     user.show_flclash_usage = False
+    user.stripe_sandbox = False
     user.session_version = 0
     user.deleted_at = user.deleted_at or datetime.utcnow()
     return filenames
@@ -1634,13 +1648,13 @@ def purchase():
     user = db.session.get(User, session['user_id'])
     if user is None or user.deleted_at is not None:
         return redirect(url_for('login'))
-    direct_purchase = user.can_purchase_without_payment
-    alipay = alipay_settings() if not direct_purchase else None
+    direct_purchase = user.can_purchase_without_payment and not user.stripe_sandbox
+    alipay = alipay_settings() if not direct_purchase and not user.stripe_sandbox else None
     return render_template('purchase.html', direct_purchase=direct_purchase,
                            alipay_mode=alipay.mode if alipay else None,
                            username=session.get('username'), purchase_plans=PURCHASE_PLANS,
                            purchase_csrf=session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
-                           stripe_test_mode=not direct_purchase and stripe_settings()[0].startswith(STRIPE_TEST_KEY_PREFIXES))
+                           stripe_test_mode=user.stripe_sandbox)
 
 SOFTWARE_DOWNLOAD_EXTENSIONS = (
     '.apk', '.appimage', '.deb', '.dmg', '.exe', '.ipa', '.msi', '.msix',
@@ -1919,8 +1933,12 @@ STRIPE_TEST_KEY_PREFIXES = ('sk_test_', 'rk_test_')
 STRIPE_LIVE_KEY_PREFIXES = ('sk_live_', 'rk_live_')
 
 
-def stripe_settings():
-    return os.environ.get('STRIPE_SECRET_KEY', '').strip(), os.environ.get('STRIPE_WEBHOOK_SECRET', '').strip()
+def stripe_settings(*, sandbox=False):
+    prefix = 'STRIPE_SANDBOX_' if sandbox else 'STRIPE_'
+    key = os.environ.get(prefix + 'SECRET_KEY', '').strip()
+    webhook_secret = os.environ.get(prefix + 'WEBHOOK_SECRET', '').strip()
+    expected = STRIPE_TEST_KEY_PREFIXES if sandbox else STRIPE_LIVE_KEY_PREFIXES
+    return (key, webhook_secret) if key.startswith(expected) and webhook_secret.startswith('whsec_') else ('', '')
 
 
 @app.route('/api/purchase', methods=['POST'])
@@ -1957,6 +1975,12 @@ def start_purchase(*, provider='stripe'):
     plan = PURCHASE_PLANS.get(name) if isinstance(name, str) else None
     if not plan or 'price_cents' not in plan:
         return jsonify(message='产品不存在或暂不支持购买'), 400
+    user = db.session.get(User, user_id)
+    if user is None or user.deleted_at is not None:
+        return jsonify(message='请先登录'), 401
+    sandbox = user.stripe_sandbox
+    if sandbox and provider in ('direct', 'alipay'):
+        return jsonify(message='该账号正在使用 Stripe 测试模式，请刷新购买页'), 409
     if provider == 'direct':
         purchase_key = data.get('purchase_key')
         if not isinstance(purchase_key, str) or not re.fullmatch(
@@ -1973,10 +1997,10 @@ def start_purchase(*, provider='stripe'):
             return jsonify(message='支付宝尚未配置，请联系管理员'), 503
         return start_alipay_purchase(settings, user_id, name, amount, mobile)
 
-    key, webhook_secret = stripe_settings()
-    if (not key.startswith(STRIPE_TEST_KEY_PREFIXES + STRIPE_LIVE_KEY_PREFIXES) or not webhook_secret.startswith('whsec_')
-            or current_app.secret_key in (None, 'your-secret-key-change-this')):
-        return jsonify(message='Stripe 付款尚未配置，请联系管理员'), 503
+    key, _ = stripe_settings(sandbox=sandbox)
+    if not key or current_app.secret_key in (None, 'your-secret-key-change-this'):
+        return jsonify(message='Stripe 测试付款尚未配置，请联系管理员' if sandbox else
+                               'Stripe 付款尚未配置，请联系管理员'), 503
     if provider == 'wechat':
         return start_wechat_purchase(key, user_id, name, amount)
 
@@ -1989,13 +2013,14 @@ def start_purchase(*, provider='stripe'):
         payment = (StripePayment.query.join(Order)
                    .filter(Order.user_id == user_id, Order.product_name == name,
                            Order.status == 'awaiting_payment', Order.price == amount / 100,
-                           StripePayment.expires_at > now)
+                           StripePayment.expires_at > now, StripePayment.livemode == (not sandbox))
                    .order_by(Order.id.desc()).first())
         if payment is None:
             order = Order(user_id=user_id, product_name=name, price=amount / 100, status='awaiting_payment')
             db.session.add(order)
             db.session.flush()
-            payment = StripePayment(id=secrets.token_hex(16), order_id=order.id, expires_at=now + 86400)
+            payment = StripePayment(id=secrets.token_hex(16), order_id=order.id, expires_at=now + 86400,
+                                    livemode=not sandbox)
             db.session.add(payment)
         reference, url = payment.id, payment.checkout_url
         db.session.commit()
@@ -2008,7 +2033,7 @@ def start_purchase(*, provider='stripe'):
             )
             url = checkout_url(checkout.get('url'))
             if (not isinstance(checkout.get('id'), str) or type(checkout.get('expires_at')) is not int
-                    or checkout.get('livemode') is not key.startswith(STRIPE_LIVE_KEY_PREFIXES)):
+                    or checkout.get('livemode') is not (not sandbox)):
                 raise ValueError('Stripe Checkout 响应无效')
             if not lock_active_user(user_id):
                 db.session.rollback()
@@ -2211,28 +2236,38 @@ def purchase_status(payment_id):
 
 @app.route('/api/stripe/webhook', methods=['POST'])
 def stripe_webhook():
-    key, webhook_secret = stripe_settings()
-    if not key.startswith(STRIPE_TEST_KEY_PREFIXES + STRIPE_LIVE_KEY_PREFIXES) or not webhook_secret.startswith('whsec_'):
-        return '', 503
-    try:
-        event = stripe.Webhook.construct_event(request.get_data(), request.headers.get('Stripe-Signature', ''),
-                                               webhook_secret)
-    except (ValueError, stripe.SignatureVerificationError):
-        return '', 400
+    event = None
+    configured = False
+    data = request.get_data()
+    signature = request.headers.get('Stripe-Signature', '')
+    for sandbox in (False, True):
+        _, secret = stripe_settings(sandbox=sandbox)
+        if not secret:
+            continue
+        configured = True
+        try:
+            candidate = stripe.Webhook.construct_event(data, signature, secret)
+        except (ValueError, stripe.SignatureVerificationError):
+            continue
+        if candidate.get('livemode') is (not sandbox):
+            event = candidate
+            break
+    if event is None:
+        return '', 400 if configured else 503
+    livemode = not sandbox
     if event['type'] == 'payment_intent.succeeded':
         intent = event['data']['object']
         reference = (intent.get('metadata') or {}).get('web3x_wechat_order')
         if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
             return '', 200
-        livemode = key.startswith(STRIPE_LIVE_KEY_PREFIXES)
-        if (event.get('livemode') is not livemode or intent.get('livemode') is not livemode
+        if (intent.get('livemode') is not livemode
                 or intent.get('status') != 'succeeded' or intent.get('currency') != 'cny'
                 or intent.get('payment_method_types') != ['wechat_pay']
                 or not isinstance(intent.get('id'), str) or not intent['id'].startswith('pi_')
                 or intent.get('amount_received') != intent.get('amount')):
             return '', 400
         return '', fulfill_paid_order(WechatPayment, reference, intent['id'], intent.get('amount_received'),
-                                      wechat_livemode=livemode)
+                                      stripe_livemode=livemode)
     if event['type'] not in ('checkout.session.completed', 'checkout.session.async_payment_succeeded'):
         return '', 200
     checkout = event['data']['object']
@@ -2241,12 +2276,12 @@ def stripe_webhook():
         return '', 200
     if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
         return '', 200
-    if (event.get('livemode') is not key.startswith(STRIPE_LIVE_KEY_PREFIXES)
-            or checkout.get('mode') != 'payment' or checkout.get('currency') != 'cny'
+    if (checkout.get('mode') != 'payment' or checkout.get('currency') != 'cny'
             or not isinstance(checkout.get('id'), str)):
         return '', 400
 
-    return '', fulfill_paid_order(StripePayment, reference, checkout['id'], checkout.get('amount_total'))
+    return '', fulfill_paid_order(StripePayment, reference, checkout['id'], checkout.get('amount_total'),
+                                  stripe_livemode=livemode)
 
 
 @app.route('/api/alipay/notify', methods=['POST'])
@@ -2278,7 +2313,7 @@ def alipay_notify():
     return ('success' if result == 200 else 'failure'), result
 
 
-def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None, wechat_livemode=None):
+def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None, stripe_livemode=None):
     try:
         payment = db.session.get(model, reference)
         if payment is None:
@@ -2300,7 +2335,7 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None,
                 alipay.mode, alipay.app_id, alipay.seller_id):
             db.session.rollback()
             return 400
-        if model is WechatPayment and payment.livemode is not wechat_livemode:
+        if stripe_livemode is not None and payment.livemode is not stripe_livemode:
             db.session.rollback()
             return 400
         transaction_attr = 'checkout_session_id' if model is StripePayment else 'provider_transaction_id'
@@ -2313,7 +2348,7 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None,
             db.session.rollback()
             return 200
         setattr(payment, transaction_attr, transaction_id)
-        if (alipay and alipay.mode == 'sandbox') or wechat_livemode is False:
+        if (alipay and alipay.mode == 'sandbox') or stripe_livemode is False:
             order.status = 'test_completed'
             db.session.commit()
             return 200

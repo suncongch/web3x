@@ -314,3 +314,5 @@ ALIPAY_PUBLIC_KEY_FILE=/绝对路径/alipay-public.pem
 在 Stripe 中启用微信支付，并在现有 `/api/stripe/webhook` 事件目标中加入 `payment_intent.succeeded`。保留原有 Checkout 事件以处理已发出的旧付款链接。购买页根据当前套餐金额创建微信 PaymentIntent，直接显示 Stripe 返回的订单付款码。
 
 测试密钥生成 Stripe 模拟付款码。启用真实扫码前，需要在 Stripe 正式环境中开通微信支付、配置正式密钥及对应的 webhook 签名密钥，并验证正式 webhook 事件订阅。
+
+在同一站点为部分用户启用 Stripe 测试模式时，正式环境继续使用 `STRIPE_SECRET_KEY` 和 `STRIPE_WEBHOOK_SECRET`。测试环境单独配置 `STRIPE_SANDBOX_SECRET_KEY` 与 `STRIPE_SANDBOX_WEBHOOK_SECRET`，并在 Stripe 测试模式注册 `/api/stripe/webhook` 端点，订阅 `payment_intent.succeeded`。管理员可在用户管理勾选「Stripe 测试」。测试付款只更新测试订单状态。
