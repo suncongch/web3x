@@ -220,8 +220,8 @@ class StripeCheckoutTest(unittest.TestCase):
         self.assertEqual(notify(1200, 'pi_wrong').status_code, 400)
         self.assertEqual(notify(1200).status_code, 200)
         self.assertEqual(notify(1200).status_code, 200)
-        self.assertEqual(self.client.get(f'/api/purchase/status/{reference}').json['status'], 'test_completed')
-        self.activate.assert_not_called()
+        self.assertEqual(self.client.get(f'/api/purchase/status/{reference}').json['status'], 'completed')
+        self.activate.assert_called_once()
 
     def test_direct_purchase_requires_permission_and_is_idempotent(self):
         body = {'product_name': 'Web 入门套件', 'purchase_key': '3ed879d7-9665-4ac3-974e-46c7784d97bd'}

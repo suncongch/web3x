@@ -2348,7 +2348,7 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None,
             db.session.rollback()
             return 200
         setattr(payment, transaction_attr, transaction_id)
-        if (alipay and alipay.mode == 'sandbox') or stripe_livemode is False:
+        if alipay and alipay.mode == 'sandbox':
             order.status = 'test_completed'
             db.session.commit()
             return 200
@@ -2357,7 +2357,7 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None,
         order.created_at = datetime.utcnow()
         db.session.commit()
 
-        activate_claimed_order(user_id, order_id, name)
+        activate_claimed_order(user_id, order_id, name, stripe_sandbox=stripe_livemode is False)
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('处理 支付订单失败：reference=%s', reference)
@@ -2365,7 +2365,7 @@ def fulfill_paid_order(model, reference, transaction_id, amount, *, alipay=None,
     return 200
 
 
-def activate_claimed_order(user_id, order_id, name):
+def activate_claimed_order(user_id, order_id, name, *, stripe_sandbox=False):
     # The durable claim prevents retrying an ambiguous panel update.
     if not lock_active_user(user_id):
         db.session.rollback()
@@ -2373,6 +2373,10 @@ def activate_claimed_order(user_id, order_id, name):
         return
     user = db.session.get(User, user_id)
     order = db.session.get(Order, order_id)
+    if stripe_sandbox and not user.stripe_sandbox:
+        order.status = 'test_completed'
+        db.session.commit()
+        return
     try:
         apply_purchase_plan(user, name)
     except PanelError as exc:
