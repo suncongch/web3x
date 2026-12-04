@@ -385,6 +385,7 @@ def cached_rule_config(force=False):
 
 
 USAGE_NODE_NAME = '📊 剩余流量｜⏳ 有效期'
+REMAINING_DAYS_NODE_NAME = '⏳ 剩余天数'
 
 
 def node_identity(name, *, email=None):
@@ -395,6 +396,8 @@ def node_identity(name, *, email=None):
     name = name.strip()
     if re.fullmatch(r'📊\s*\d+(?:\.\d+)?\s*[KMGT]?I?B\s*[|｜]\s*⏳\s*\d+\s*D', name, re.IGNORECASE):
         return USAGE_NODE_NAME
+    if re.fullmatch(r'(?:⏳\ufe0f?\s*)?剩余\s*\d+\s*天', name):
+        return REMAINING_DAYS_NODE_NAME
     return name
 
 
