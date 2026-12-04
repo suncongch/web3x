@@ -268,3 +268,50 @@ class StripeCheckoutTest(unittest.TestCase):
                 with self.subTest(day=day):
                     apply_purchase_plan(user, 'Web 入门套件', datetime(2026, 12, day, 1))
                     self.assertEqual(panel.return_value.ensure_client_plan.call_args.kwargs['traffic_reset_day'], 28)
+
+    def test_stripe_alipay_redirect_and_verified_fulfillment(self):
+        redirect = 'https://pm-redirects.stripe.com/example'
+        intent_id = 'pi_alipay_fixture'
+
+        def stripe_intent(key, *, reference, name, amount, intent_id=None, return_url):
+            self.assertEqual(key, 'sk_live_fixture')
+            self.assertIn('provider=alipay', return_url)
+            return {
+                'id': 'pi_alipay_fixture', 'livemode': True, 'amount': amount, 'currency': 'cny',
+                'status': 'requires_action', 'payment_method_types': ['alipay'],
+                'metadata': {'web3x_alipay_order': reference},
+                'next_action': {
+                    'type': 'alipay_handle_redirect',
+                    'alipay_handle_redirect': {'url': redirect},
+                },
+            }
+
+        with patch('app.stripe_alipay_intent', side_effect=stripe_intent):
+            response = self.client.post('/api/purchase/stripe-alipay',
+                                        headers={'X-CSRF-Token': 'test-csrf'},
+                                        json={'product_name': 'Web 入门套件'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['redirect_url'], redirect)
+        self.assertNotIn('qr', response.json)
+        reference = response.json['payment_id']
+
+        def notify(method):
+            body = json.dumps({
+                'id': 'evt_alipay_fixture', 'object': 'event', 'type': 'payment_intent.succeeded',
+                'livemode': True,
+                'data': {'object': {'id': intent_id, 'object': 'payment_intent',
+                                    'metadata': {'web3x_alipay_order': reference},
+                                    'status': 'succeeded', 'currency': 'cny', 'livemode': True,
+                                    'payment_method_types': [method],
+                                    'amount': 1200, 'amount_received': 1200}},
+            })
+            timestamp = int(time.time())
+            signature = hmac.new(SECRET.encode(), f'{timestamp}.{body}'.encode(), hashlib.sha256).hexdigest()
+            return self.client.post('/api/stripe/webhook', data=body, content_type='application/json',
+                                    headers={'Stripe-Signature': f't={timestamp},v1={signature}'})
+
+        self.assertEqual(notify('wechat_pay').status_code, 400)
+        self.assertEqual(notify('alipay').status_code, 200)
+        self.assertEqual(notify('alipay').status_code, 200)
+        self.assertEqual(Order.query.one().status, 'completed')
+        self.activate.assert_called_once()

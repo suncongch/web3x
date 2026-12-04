@@ -316,3 +316,5 @@ ALIPAY_PUBLIC_KEY_FILE=/绝对路径/alipay-public.pem
 测试密钥生成 Stripe 模拟付款码。启用真实扫码前，需要在 Stripe 正式环境中开通微信支付、配置正式密钥及对应的 webhook 签名密钥，并验证正式 webhook 事件订阅。
 
 在同一站点为部分用户启用 Stripe 测试模式时，正式环境继续使用 `STRIPE_SECRET_KEY` 和 `STRIPE_WEBHOOK_SECRET`。测试环境单独配置 `STRIPE_SANDBOX_SECRET_KEY` 与 `STRIPE_SANDBOX_WEBHOOK_SECRET`，并在 Stripe 测试模式注册 `/api/stripe/webhook` 端点，订阅 `payment_intent.succeeded`。管理员可在用户管理勾选「Stripe 测试」。Stripe 模拟付款成功后会为仍开启测试模式的账号开通对应套餐，关闭测试模式后，旧测试订单的回调只记录付款结果。
+
+购买页的「支付宝付款」通过同一 Stripe 账户创建 Alipay PaymentIntent。必须在对应的 Stripe 正式或测试模式启用 Alipay，并让受限密钥拥有 Payment Intents 写入权限。支付结果仍由既有 `payment_intent.succeeded` webhook 确认。
