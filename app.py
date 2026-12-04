@@ -292,7 +292,7 @@ def apply_purchase_plan(user, product_name, purchased_at):
         user.email,
         activate_total_gb=plan['activate_total_gb'],
         extend_days=plan['extend_days'],
-        traffic_reset_day=purchase_day,
+        traffic_reset_day=min(purchase_day, 28),
         allowed_inbound_ids=allowed,
     )
 

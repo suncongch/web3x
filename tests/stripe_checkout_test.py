@@ -260,3 +260,11 @@ class StripeCheckoutTest(unittest.TestCase):
             db.session.commit()
             apply_purchase_plan(user, product, datetime(2027, 1, 12, 1, 0))
             self.assertEqual(panel.return_value.ensure_client_plan.call_args.kwargs['traffic_reset_day'], 5)
+
+    def test_traffic_reset_day_is_capped_at_28(self):
+        user = db.session.get(User, self.user_id)
+        with patch('app.ThreeXUI') as panel:
+            for day in (28, 29, 30, 31):
+                with self.subTest(day=day):
+                    apply_purchase_plan(user, 'Web 入门套件', datetime(2026, 12, day, 1))
+                    self.assertEqual(panel.return_value.ensure_client_plan.call_args.kwargs['traffic_reset_day'], 28)
