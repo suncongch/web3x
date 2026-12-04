@@ -1640,7 +1640,7 @@ def purchase():
                            alipay_mode=alipay.mode if alipay else None,
                            username=session.get('username'), purchase_plans=PURCHASE_PLANS,
                            purchase_csrf=session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
-                           stripe_test_mode=not direct_purchase and stripe_settings()[0].startswith('sk_test_'))
+                           stripe_test_mode=not direct_purchase and stripe_settings()[0].startswith(STRIPE_TEST_KEY_PREFIXES))
 
 SOFTWARE_DOWNLOAD_EXTENSIONS = (
     '.apk', '.appimage', '.deb', '.dmg', '.exe', '.ipa', '.msi', '.msix',
@@ -1915,6 +1915,10 @@ def logout():
     session.clear()
     return redirect(url_for('login'))
 
+STRIPE_TEST_KEY_PREFIXES = ('sk_test_', 'rk_test_')
+STRIPE_LIVE_KEY_PREFIXES = ('sk_live_', 'rk_live_')
+
+
 def stripe_settings():
     return os.environ.get('STRIPE_SECRET_KEY', '').strip(), os.environ.get('STRIPE_WEBHOOK_SECRET', '').strip()
 
@@ -1970,7 +1974,7 @@ def start_purchase(*, provider='stripe'):
         return start_alipay_purchase(settings, user_id, name, amount, mobile)
 
     key, webhook_secret = stripe_settings()
-    if (not key.startswith(('sk_test_', 'sk_live_')) or not webhook_secret.startswith('whsec_')
+    if (not key.startswith(STRIPE_TEST_KEY_PREFIXES + STRIPE_LIVE_KEY_PREFIXES) or not webhook_secret.startswith('whsec_')
             or current_app.secret_key in (None, 'your-secret-key-change-this')):
         return jsonify(message='Stripe 付款尚未配置，请联系管理员'), 503
     if provider == 'wechat':
@@ -2004,7 +2008,7 @@ def start_purchase(*, provider='stripe'):
             )
             url = checkout_url(checkout.get('url'))
             if (not isinstance(checkout.get('id'), str) or type(checkout.get('expires_at')) is not int
-                    or checkout.get('livemode') is not key.startswith('sk_live_')):
+                    or checkout.get('livemode') is not key.startswith(STRIPE_LIVE_KEY_PREFIXES)):
                 raise ValueError('Stripe Checkout 响应无效')
             if not lock_active_user(user_id):
                 db.session.rollback()
@@ -2065,7 +2069,7 @@ def start_direct_purchase(user_id, name, purchase_key):
 
 
 def start_wechat_purchase(key, user_id, name, amount):
-    livemode = key.startswith('sk_live_')
+    livemode = key.startswith(STRIPE_LIVE_KEY_PREFIXES)
     try:
         if not lock_active_user(user_id):
             db.session.rollback()
@@ -2208,7 +2212,7 @@ def purchase_status(payment_id):
 @app.route('/api/stripe/webhook', methods=['POST'])
 def stripe_webhook():
     key, webhook_secret = stripe_settings()
-    if not key.startswith(('sk_test_', 'sk_live_')) or not webhook_secret.startswith('whsec_'):
+    if not key.startswith(STRIPE_TEST_KEY_PREFIXES + STRIPE_LIVE_KEY_PREFIXES) or not webhook_secret.startswith('whsec_'):
         return '', 503
     try:
         event = stripe.Webhook.construct_event(request.get_data(), request.headers.get('Stripe-Signature', ''),
@@ -2220,7 +2224,7 @@ def stripe_webhook():
         reference = (intent.get('metadata') or {}).get('web3x_wechat_order')
         if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
             return '', 200
-        livemode = key.startswith('sk_live_')
+        livemode = key.startswith(STRIPE_LIVE_KEY_PREFIXES)
         if (event.get('livemode') is not livemode or intent.get('livemode') is not livemode
                 or intent.get('status') != 'succeeded' or intent.get('currency') != 'cny'
                 or intent.get('payment_method_types') != ['wechat_pay']
@@ -2237,7 +2241,7 @@ def stripe_webhook():
         return '', 200
     if not isinstance(reference, str) or not re.fullmatch(r'[0-9a-f]{32}', reference):
         return '', 200
-    if (event.get('livemode') is not key.startswith('sk_live_')
+    if (event.get('livemode') is not key.startswith(STRIPE_LIVE_KEY_PREFIXES)
             or checkout.get('mode') != 'payment' or checkout.get('currency') != 'cny'
             or not isinstance(checkout.get('id'), str)):
         return '', 400
