@@ -210,7 +210,7 @@
         <div class="sidebar">
             <div class="sidebar-header">
                 <a href="{{ url_for('logout') }}" class="header-inline-logout">退出登录</a>
-                <h2>Web3X</h2>
+                <h2>{% block site_brand %}Web3X{% endblock %}</h2>
                 <div class="user-info">欢迎, {{ username }}</div>
             </div>
             <ul class="sidebar-nav">
