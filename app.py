@@ -13,6 +13,7 @@ import secrets
 import smtplib
 import ssl
 import string
+import tempfile
 import hashlib
 import hmac
 import time
@@ -1735,7 +1736,7 @@ def download_software(filename, platform):
 def tutorial():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    return render_template('tutorial.html', username=session.get('username'))
+    return tutorial_page()
 
 TUTORIAL_TITLES = {
     'mac': 'FlClash macOS 使用教程',
@@ -1745,7 +1746,7 @@ TUTORIAL_TITLES = {
 }
 
 
-def render_platform_tutorial(platform, edits, fields=None):
+def render_platform_tutorial(platform, edits, fields=None, *, shared=False):
     sizes_path = Path(app.root_path) / 'data' / 'tutorial_image_sizes.json'
     with sizes_path.open(encoding='utf-8') as source:
         image_sizes = json.load(source)[platform]
@@ -1755,9 +1756,48 @@ def render_platform_tutorial(platform, edits, fields=None):
             fields[key] = (label, default.striptags() if isinstance(default, Markup) else default)
         return edits.get(key, default)
 
-    return render_template(f'tutorials/{platform}.html', username=session.get('username'),
+    return render_template(f'tutorials/{platform}.html',
+                           username='会员' if shared else session.get('username'),
                            image_sizes=image_sizes, platform=platform, guide_title=TUTORIAL_TITLES[platform],
                            tutorial_text=tutorial_text)
+
+
+def tutorial_page(platform=None, stored=''):
+    def render(shared=False):
+        if platform:
+            return render_platform_tutorial(platform, json.loads(stored) if stored else {}, shared=shared)
+        return render_template('tutorial.html', username='会员' if shared else session.get('username'))
+
+    if request.headers.get('X-Web3x-Tutorial-Static') == '1':
+        directory = Path('/var/cache/web3x/tutorials')
+        root = Path(app.root_path)
+        templates = ['templates/base.html', 'templates/tutorial.html']
+        if platform:
+            templates = ['templates/base.html', 'templates/tutorials/guide.html',
+                         f'templates/tutorials/{platform}.html', 'data/tutorial_image_sizes.json']
+        try:
+            revision = hashlib.sha256(stored.encode('utf-8'))
+            for name in [*templates, 'app.py']:
+                metadata = (root / name).stat()
+                revision.update(repr((name, metadata.st_mtime_ns, metadata.st_size)).encode())
+            filename = f'{platform or "index"}-{revision.hexdigest()}.html'
+            target = directory / filename
+            if not target.is_file():
+                html = render(shared=True)
+                with tempfile.NamedTemporaryFile(dir=directory, mode='w', encoding='utf-8', delete=False) as temp:
+                    staging = Path(temp.name)
+                    try:
+                        temp.write(html)
+                        temp.flush()
+                        os.fchmod(temp.fileno(), 0o640)
+                        staging.replace(target)
+                    finally:
+                        staging.unlink(missing_ok=True)
+            return Response(headers={'X-Accel-Redirect': f'/_tutorial-pages/{filename}'})
+        except OSError:
+            app.logger.exception('无法写入静态教程，改为动态渲染')
+
+    return Response(render(), headers={'Cache-Control': 'private, no-store'}, mimetype='text/html')
 
 
 @app.route('/tutorial/mac', defaults={'platform': 'mac'})
@@ -1766,7 +1806,7 @@ def platform_tutorial(platform):
     if 'user_id' not in session:
         return redirect(url_for('login'))
     setting = db.session.get(AppSetting, f'tutorial_{platform}')
-    return render_platform_tutorial(platform, json.loads(setting.value) if setting else {})
+    return tutorial_page(platform, setting.value if setting else '')
 
 
 @app.route('/admin/tutorials', defaults={'platform': 'mac'}, methods=['GET', 'POST'])

@@ -99,6 +99,22 @@
             transform: translateY(0);
         }
 
+        .login-btn:disabled {
+            cursor: wait;
+            opacity: 0.8;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .login-progress {
+            margin-top: 12px;
+            text-align: center;
+        }
+
+        .login-progress:empty {
+            margin: 0;
+        }
+
         .register-link {
             text-align: center;
             margin-top: 20px;
@@ -130,7 +146,7 @@
         {% endif %}
 
         {% block auth_content %}
-        <form method="POST">
+        <form method="POST" id="login-form">
             <div class="form-group">
                 <label for="username">用户名</label>
                 <input type="text" id="username" name="username" required placeholder="请输入用户名">
@@ -142,7 +158,28 @@
             </div>
 
             <button type="submit" class="login-btn">登录</button>
+            <p id="login-progress" class="auth-status login-progress" role="status"></p>
         </form>
+
+        <script>
+            const loginForm = document.getElementById('login-form');
+            const loginButton = loginForm.querySelector('button[type="submit"]');
+            const loginProgress = document.getElementById('login-progress');
+
+            loginForm.addEventListener('submit', (event) => {
+                if (loginButton.disabled) {
+                    event.preventDefault();
+                    return;
+                }
+                loginButton.disabled = true;
+                loginProgress.textContent = '正在验证，请稍候…';
+            });
+
+            window.addEventListener('pageshow', () => {
+                loginButton.disabled = false;
+                loginProgress.textContent = '';
+            });
+        </script>
 
         <div class="register-link">
             <a href="{{ url_for('forgot_password') }}">忘记密码？</a>
