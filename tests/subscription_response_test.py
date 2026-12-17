@@ -5,7 +5,7 @@ from unittest.mock import patch
 from flask import Flask
 
 from app import AppSetting, SubscriptionToken, User, app, db
-from subscription import USAGE_NODE_NAME, SubscriptionResult
+from subscription import REMAINING_DAYS_NODE_NAME, USAGE_NODE_NAME, SubscriptionResult
 
 
 class SubscriptionResponseTest(unittest.TestCase):
@@ -88,6 +88,7 @@ class SubscriptionResponseTest(unittest.TestCase):
         with patch('app.build_subscription', return_value=fixture) as build, patch('app.ThreeXUI'):
             self.assertNotIn('Subscription-Userinfo', self.client.get(path).headers)
             self.assertIn(USAGE_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
+            self.assertNotIn(REMAINING_DAYS_NODE_NAME, build.call_args.kwargs['blocked_nodes'])
             db.session.get(User, self.user_id).show_flclash_usage = True
             db.session.commit()
             info = self.client.get(path).headers['Subscription-Userinfo']

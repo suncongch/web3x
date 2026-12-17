@@ -4,6 +4,7 @@ import http.cookiejar
 import json
 import logging
 import os
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -150,13 +151,33 @@ class ThreeXUI:
         if current == selected:
             return
         path = '/panel/api/clients/' + quote(email, safe='')
+        additions = selected - current
+        if additions:
+            try:
+                self.request(path + '/attach', {'inboundIds': sorted(additions)})
+            except PanelRequestError:
+                logger.exception('3x-ui 添加入站请求失败，正在核实结果')
+            updated = self.find_client(username, email)
+            if updated is None:
+                raise PanelError('3x-ui 客户端已不存在')
+            missing = additions - self.client_inbound_ids(updated)
+            if missing and os.environ.get('XUI_LOCAL_REPAIR_INBOUND_LINKS') == '1':
+                try:
+                    subprocess.run(
+                        ['/usr/bin/sudo', '-n', '--', '/usr/local/sbin/web3x-repair-xui-inbounds'],
+                        input=json.dumps([username, email, sorted(missing)]),
+                        text=True, capture_output=True, timeout=10, check=True,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    logger.warning('无法补齐 3x-ui 缺失的远程入站关联')
+                updated = self.find_client(username, email)
+            if updated is None or not additions <= self.client_inbound_ids(updated):
+                raise PanelError('3x-ui 未添加全部所选入站')
         try:
-            if selected - current:
-                self.request(path + '/attach', {'inboundIds': sorted(selected - current)})
             if current - selected:
                 self.request(path + '/detach', {'inboundIds': sorted(current - selected)})
         except PanelRequestError:
-            logger.exception('3x-ui 入站变更请求失败，正在核实结果')
+            logger.exception('3x-ui 移除入站请求失败，正在核实结果')
         updated = self.find_client(username, email)
         if updated is None or self.client_inbound_ids(updated) != selected:
             raise PanelError('面板未完成全部入站变更，请核对当前入站后重试')

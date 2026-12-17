@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from clash_config import INCLUDE_PATTERN, node_order_rank
 from three_xui import PanelError, ThreeXUI
-from subscription import (REMAINING_DAYS_NODE_NAME, USAGE_NODE_NAME, SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
+from subscription import (USAGE_NODE_NAME, SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
                           extra_urls, inventory_nodes, node_identity, panel_subscription_base, public_url)
 from urllib.parse import quote
 
@@ -1615,7 +1615,7 @@ def subscription_content(kind, token):
         ranked_nodes, blocked_nodes = node_lists()
         show_usage = kind == 'clash' and user.show_flclash_usage
         if kind == 'clash' and not show_usage:
-            blocked_nodes |= {USAGE_NODE_NAME, REMAINING_DAYS_NODE_NAME}
+            blocked_nodes |= {USAGE_NODE_NAME}
         result = build_subscription(ThreeXUI(), user.email, user.username, kind,
                                     include_external_nodes=user.can_use_external_nodes,
                                     include_pattern=include_pattern,
