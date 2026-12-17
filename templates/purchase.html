@@ -206,12 +206,9 @@
 
 {% block content %}
 <h1 class="section-title">🛒 浏览产品</h1>
-{% if direct_purchase %}
-<p>此账号已获准免付款购买套餐。</p>
-{% endif %}
-{% if stripe_test_mode %}
-<p>Stripe 测试模式。模拟付款不会扣款，成功后会开通对应套餐。</p>
-{% endif %}
+<p id="purchase-direct-notice"{% if not direct_purchase %} hidden{% endif %}>此账号已获准免付款购买套餐。</p>
+<p id="purchase-test-notice"{% if not stripe_test_mode %} hidden{% endif %}>Stripe 测试模式。模拟付款不会扣款，成功后会开通对应套餐。</p>
+{% if static_page %}<p id="purchase-state" role="status"></p>{% endif %}
 <p>当前套餐未到期时，新套餐的天数加到当前到期日，套餐到期后，按新套餐重新开始。</p>
 <p></p>
 <p></p>
@@ -234,10 +231,10 @@
             <div class="product-name">Web 入门套件</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price">{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }}{% endif %} 每月</div>
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件">{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
+                <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }}{% endif %}</span> 每月</div>
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
                 {% if not direct_purchase %}
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件" data-provider="alipay">支付宝付款</button>
+                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
                 {% endif %}
             </div>
         </div>
@@ -249,10 +246,10 @@
             <div class="product-name">web 高级套件</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price">{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }}{% endif %} 每季度</div>
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件">{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
+                <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }}{% endif %}</span> 每季度</div>
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
                 {% if not direct_purchase %}
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件" data-provider="alipay">支付宝付款</button>
+                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
                 {% endif %}
             </div>
         </div>
@@ -284,8 +281,10 @@
     const complete = document.getElementById('payment-complete');
     let activePayment = null;
     let activeProvider = 'wechat';
-    const directPurchase = {{ direct_purchase|default(false)|tojson }};
-    const directOrderPrefix = 'direct-order:' + {{ session.get('user_id')|tojson }} + ':';
+    let directPurchase = {{ direct_purchase|default(false)|tojson }};
+    let stripeTestMode = {{ stripe_test_mode|default(false)|tojson }};
+    let purchaseUserId = {{ purchase_user_id|default(none)|tojson }};
+    let purchaseCsrf = {{ purchase_csrf|default(none)|tojson }};
     let timer;
     let displayVersion = 0;
 
@@ -337,7 +336,7 @@
                         message.textContent = '正在等待支付宝确认付款…';
                     } else {
                         message.textContent = checkoutDetails.hidden ? '正在等待微信付款确认…' :
-                            {{ ('请用手机相机扫描二维码，打开 Stripe 的模拟付款页。' if stripe_test_mode else '请打开微信扫一扫，扫描订单付款码。')|tojson }};
+                            (stripeTestMode ? '请用手机相机扫描二维码，打开 Stripe 的模拟付款页。' : '请打开微信扫一扫，扫描订单付款码。');
                     }
             }
         } catch (error) {
@@ -360,14 +359,14 @@
                 const endpoint = directPurchase ? {{ url_for('api_purchase_direct')|tojson }}
                     : (alipay ? {{ url_for('api_purchase_stripe_alipay')|tojson }} : {{ url_for('api_purchase_wechat')|tojson }});
                 const order = {product_name: button.dataset.purchasePlan};
-                const storageKey = directOrderPrefix + order.product_name;
+                const storageKey = 'direct-order:' + purchaseUserId + ':' + order.product_name;
                 if (directPurchase) {
                     order.purchase_key = sessionStorage.getItem(storageKey) || crypto.randomUUID();
                     sessionStorage.setItem(storageKey, order.purchase_key);
                 }
                 const response = await fetch(endpoint, {
                     method: 'POST',
-                    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': {{ purchase_csrf|tojson }}},
+                    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': purchaseCsrf},
                     body: JSON.stringify(order),
                 });
                 const data = await response.json();
@@ -418,10 +417,54 @@
         returnParams.delete('payment_intent_client_secret');
         history.replaceState(null, '', location.pathname + '?' + returnParams);
     }
-    if (returnedPayment && /^[0-9a-f]{32}$/.test(returnedPayment)) {
-        const version = showPaymentDialog('正在查询付款状态…');
-        activePayment = returnedPayment;
-        checkPayment(returnedPayment, version);
+    function resumePayment() {
+        if (returnedPayment && /^[0-9a-f]{32}$/.test(returnedPayment)) {
+            const version = showPaymentDialog('正在查询付款状态…');
+            activePayment = returnedPayment;
+            checkPayment(returnedPayment, version);
+        }
     }
+
+    {% if static_page %}
+    async function loadPurchaseState() {
+        const status = document.getElementById('purchase-state');
+        status.textContent = '正在加载购买权限…';
+        try {
+            const response = await fetch({{ url_for('purchase_page_state')|tojson }}, {cache: 'no-store'});
+            if (response.status === 401) {
+                location.replace({{ url_for('login')|tojson }});
+                return;
+            }
+            if (!response.ok) throw new Error();
+            const data = await response.json();
+            directPurchase = data.direct_purchase;
+            stripeTestMode = data.stripe_test_mode;
+            purchaseUserId = data.purchase_user_id;
+            purchaseCsrf = data.purchase_csrf;
+            document.getElementById('member-username').textContent = data.username;
+            document.getElementById('purchase-direct-notice').hidden = !directPurchase;
+            document.getElementById('purchase-test-notice').hidden = !stripeTestMode;
+            if (directPurchase) {
+                document.querySelectorAll('[data-plan-price]').forEach(price => { price.textContent = '¥0'; });
+            }
+            for (const button of document.querySelectorAll('[data-purchase-plan]')) {
+                if (directPurchase && button.dataset.provider === 'alipay') {
+                    button.hidden = true;
+                    button.style.display = 'none';
+                } else {
+                    if (directPurchase) button.textContent = '直接购买';
+                    button.disabled = false;
+                }
+            }
+            status.textContent = '';
+            resumePayment();
+        } catch {
+            status.textContent = '无法加载购买权限，请刷新后重试。';
+        }
+    }
+    loadPurchaseState();
+    {% else %}
+    resumePayment();
+    {% endif %}
 </script>
 {% endblock %}

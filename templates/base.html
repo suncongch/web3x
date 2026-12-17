@@ -211,7 +211,7 @@
             <div class="sidebar-header">
                 <a href="{{ url_for('logout') }}" class="header-inline-logout">退出登录</a>
                 <h2>malasong.date</h2>
-                <div class="user-info">欢迎, {{ username }}</div>
+                <div class="user-info">欢迎, <span id="member-username">{{ username }}</span></div>
             </div>
             <ul class="sidebar-nav">
                 <li><a href="{{ url_for('home') }}" {% if request.endpoint == 'home' %}class="active"{% endif %}>🏠 主页</a></li>

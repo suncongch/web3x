@@ -4,50 +4,119 @@
 
 {% block extra_css %}
 <style>
-    .download-group { margin-top: 24px; }
-    .download-group h2 { font-size: 20px; }
-    .download-list { display: grid; gap: 12px; margin-top: 12px; list-style: none; }
-    .download-list li {
+    .download-title {
+        margin-bottom: 30px;
+        color: #2d3748;
+        font-size: 28px;
+    }
+
+    .download-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+        gap: 25px;
+        margin-top: 15px;
+        list-style: none;
+    }
+
+    .download-card {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 16px 20px;
-        background: white;
+        flex-direction: column;
+        overflow: hidden;
         border: 1px solid #e2e8f0;
         border-radius: 10px;
+        background: white;
+        transition: transform 0.3s ease, box-shadow 0.3s ease;
     }
-    .download-name { min-width: 0; overflow-wrap: anywhere; }
+
+    .download-card:hover,
+    .download-card:focus-within {
+        transform: translateY(-10px);
+        box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
+    }
+
+    .download-image {
+        display: grid;
+        place-items: center;
+        height: 180px;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        font-size: 60px;
+    }
+
+    .download-content {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        padding: 20px;
+    }
+
+    .download-platform {
+        color: #2d3748;
+        font-size: 18px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+    }
+
+    .download-name {
+        flex: 1;
+        margin-top: 8px;
+        color: #4a5568;
+        font-size: 14px;
+        overflow-wrap: anywhere;
+    }
+
+    .download-footer {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 15px;
+        padding-top: 15px;
+        border-top: 1px solid #e2e8f0;
+    }
+
     .download-link {
-        flex: none;
         padding: 8px 16px;
+        border-radius: 5px;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
         color: white;
-        background: #4c51bf;
-        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 600;
         text-decoration: none;
+        transition: transform 0.2s ease;
     }
-    .download-empty { margin-top: 16px; color: #4a5568; }
+
+    .download-link:hover { transform: scale(1.05); }
+    .download-link:active { transform: scale(0.98); }
+    .download-empty { margin-top: 12px; color: #4a5568; }
+
+    @media (prefers-reduced-motion: reduce) {
+        .download-card, .download-link { transition: none; }
+        .download-card:hover, .download-card:focus-within,
+        .download-link:hover, .download-link:active { transform: none; }
+    }
 </style>
 {% endblock %}
 
 {% block content %}
-<h1>软件下载</h1>
-{% for platform, label, files in groups %}
-<section class="download-group">
-<h2>{{ label }}</h2>
-{% if files %}
-<ul class="download-list">
-    {% for filename in files %}
-    <li>
-        <span class="download-name">{{ filename }}</span>
-        <a class="download-link" href="{{ url_for('download_software', platform=platform, filename=filename) }}"
-           aria-label="下载 {{ filename }}">下载</a>
-    </li>
+<h1 class="download-title">📥 软件下载</h1>
+{% set icons = {'android': '📱', 'pc': '🖥️', 'mac-intel': '💻', 'mac-apple-silicon': '💻'} %}
+{% if groups | map(attribute=2) | select | list %}
+<ul class="download-grid">
+    {% for platform, label, files in groups %}
+        {% for filename in files %}
+        <li class="download-card">
+            <div class="download-image" aria-hidden="true">{{ icons.get(platform, '📦') }}</div>
+            <div class="download-content">
+                <h2 class="download-platform">{{ label }}</h2>
+                <p class="download-name">{{ filename }}</p>
+                <div class="download-footer">
+                    <a class="download-link" href="{{ url_for('download_software', platform=platform, filename=filename) }}"
+                       aria-label="下载 {{ filename }}">下载</a>
+                </div>
+            </div>
+        </li>
+        {% endfor %}
     {% endfor %}
 </ul>
 {% else %}
 <p class="download-empty">暂无可下载的软件。</p>
 {% endif %}
-</section>
-{% endfor %}
 {% endblock %}

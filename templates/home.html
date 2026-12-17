@@ -128,11 +128,13 @@
 
 {% block content %}
 <div class="welcome-section">
-    <h1>👋 欢迎回来，{{ username }}！</h1>
+    <h1>👋 欢迎回来，<span id="home-username">{{ username }}</span>！</h1>
     <p>在这里您可以查看订阅状态、获取订阅链接、浏览产品和获取支持。</p>
 </div>
 
-{% include "_current_product.html" %}
+<div id="home-current-product">
+    {% if not static_page %}{% include "_current_product.html" %}{% endif %}
+</div>
 
 <section class="getting-started" aria-labelledby="getting-started-heading">
     <h2 id="getting-started-heading">📚 首次使用</h2>
@@ -146,12 +148,12 @@
     <h2 id="subscription-heading">📋 订阅管理</h2>
     <p>生成适用于 FlClash 和 Shadowrocket 的自动更新订阅链接。链接包含访问凭据，请勿分享。</p>
     <div class="subscription-actions">
-        <button type="button" id="view-subscription">查看订阅</button>
+        <button type="button" id="view-subscription"{% if static_page %} disabled{% endif %}>查看订阅</button>
         <a href="{{ url_for('purchase') }}">续订</a>
         <button type="button" data-subscription-action="cancel" aria-haspopup="dialog"{% if not current_order %} disabled{% endif %}>取消订阅</button>
         <button type="button" data-subscription-action="reset" aria-haspopup="dialog"{% if not current_order %} disabled{% endif %}>重置订阅链接</button>
     </div>
-    <p id="subscription-message" role="status" aria-live="polite">{{ get_flashed_messages(category_filter=['subscription-status'])|join(' ') }}</p>
+    <p id="subscription-message" role="status" aria-live="polite">{% if not static_page %}{{ get_flashed_messages(category_filter=['subscription-status'])|join(' ') }}{% endif %}</p>
     <div id="subscription-links" hidden>
         <p>FlClash：<a id="clash-link" rel="noreferrer"></a></p>
         <p>Shadowrocket：<a id="shadowrocket-link" rel="noreferrer"></a></p>
@@ -205,7 +207,8 @@
     const subscriptionMessage = document.getElementById('subscription-message');
     const subscriptionLinks = document.getElementById('subscription-links');
     const subscriptionDialog = document.getElementById('subscription-confirm');
-    const orderId = {{ (current_order.id if current_order else none)|tojson }};
+    let orderId = {{ (current_order.id if current_order else none)|tojson }};
+    let subscriptionCsrf = {{ subscription_csrf|tojson }};
     const actionSettings = {
         cancel: {
             url: {{ url_for('change_subscription', action='cancel')|tojson }},
@@ -245,6 +248,31 @@
         subscriptionMessage.textContent = successMessage;
     }
 
+    {% if static_page %}
+    async function loadHomeState() {
+        subscriptionMessage.textContent = '正在加载订阅状态…';
+        try {
+            const response = await fetch({{ url_for('home_page_state')|tojson }}, {cache: 'no-store'});
+            if (response.status === 401) {
+                location.replace({{ url_for('login')|tojson }});
+                return;
+            }
+            if (!response.ok) throw new Error();
+            const data = await response.json();
+            document.getElementById('home-username').textContent = data.username;
+            document.getElementById('member-username').textContent = data.username;
+            document.getElementById('home-current-product').innerHTML = data.current_product_html;
+            orderId = data.order_id;
+            subscriptionCsrf = data.subscription_csrf;
+            subscriptionMessage.textContent = data.message;
+            setSubscriptionBusy(false);
+        } catch {
+            subscriptionMessage.textContent = '无法加载订阅状态，请刷新后重试。';
+        }
+    }
+    loadHomeState();
+    {% endif %}
+
     subscriptionButton.addEventListener('click', async () => {
         setSubscriptionBusy(true);
         subscriptionMessage.textContent = '正在获取订阅链接…';
@@ -279,7 +307,7 @@
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSRF-Token': {{ subscription_csrf|tojson }},
+                    'X-CSRF-Token': subscriptionCsrf,
                 },
                 body: JSON.stringify({order_id: orderId}),
             });

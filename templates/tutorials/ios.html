@@ -6,12 +6,23 @@
 
     <nav aria-label="教程目录">
         <ul>
+            <li><a href="#purchase-prep">付费购买前准备</a></li>
             <li><a href="#install">安装并打开</a></li>
             <li><a href="#subscription">导入订阅</a></li>
             <li><a href="#connect">测速并连接</a></li>
             <li><a href="#configuration">导入配置文件</a></li>
         </ul>
     </nav>
+
+    <section id="purchase-prep">
+        <h2>{% call editable_text('purchase-prep-title', '章节标题') %}0. 准备美区 Apple ID 和礼品卡{% endcall %}</h2>
+        <p><strong>{% call editable_text('purchase-prep-price', '付费提示') %}Shadowrocket（小火箭）是付费软件，美区 App Store 标价为 US$2.99，需在 App Store 单独购买。{% endcall %}</strong></p>
+        <ol>
+            <li>{% call editable_text('purchase-prep-account', '操作步骤') %}如果还没有美区 Apple ID，按 <a href="https://support.apple.com/en-us/108647">Apple 官方指引</a>创建 Apple 账户，在符合 Apple 地区要求的情况下选择「美国」，然后用该账号登录 App Store。{% endcall %}</li>
+            <li>{% call editable_text('purchase-prep-redeem', '操作步骤') %}准备美区 Apple 礼品卡，将余额充值至至少 US$3。在 App Store 点右上角头像，选择「兑换礼品卡或代码」。礼品卡地区须与账号一致，充值前请确认实际结账金额（含适用税费），余额不足时按结账金额补足。{% endcall %}</li>
+            <li>{% call editable_text('purchase-prep-buy', '操作步骤') %}打开 <a href="https://apps.apple.com/us/app/shadowrocket/id932747118">Shadowrocket 的美区 App Store 页面</a>，确认开发者为 Shadow Launch Technology Limited，点击价格并确认购买。{% endcall %}</li>
+        </ol>
+    </section>
 
     <section id="install">
         <h2>{% call editable_text('install-h2-1', '章节标题') %}1. 安装并打开 Shadowrocket{% endcall %}</h2>

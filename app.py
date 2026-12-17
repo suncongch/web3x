@@ -1,6 +1,6 @@
 from markupsafe import Markup
 from flask import (Flask, Response, abort, current_app, g, render_template, request,
-                   redirect, url_for, session, jsonify, flash, send_file)
+                   redirect, url_for, session, jsonify, flash, get_flashed_messages, send_file)
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -1462,19 +1462,41 @@ def reset_password():
     return redirect(url_for('login'))
 
 
+def home_page_data():
+    user = db.session.get(User, session['user_id'])
+    order = current_product(user.id)
+    return {
+        'current_order': order,
+        'usage_info': current_usage_info(user) if order else None,
+        'subscription_csrf': session.setdefault('subscription_csrf', secrets.token_urlsafe(32)),
+    }
+
+
 @app.route('/home')
 def home():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-    user = db.session.get(User, session['user_id'])
-    order = current_product(session['user_id'])
-    usage_info = current_usage_info(user) if order else None
-    return render_template(
-        'home.html',
-        username=session.get('username'),
-        current_order=order,
-        usage_info=usage_info,
-        subscription_csrf=session.setdefault('subscription_csrf', secrets.token_urlsafe(32)),
+    static = cached_member_page(
+        'home', '', ['templates/home.html'],
+        lambda: render_template('home.html', username='会员', static_page=True,
+                                current_order=None, subscription_csrf=None),
+    )
+    if static is not None:
+        return static
+    return render_template('home.html', username=session.get('username'), **home_page_data())
+
+
+@app.get('/api/page-data/home')
+def home_page_state():
+    if 'user_id' not in session:
+        return jsonify(error='请先登录'), 401
+    data = home_page_data()
+    order = data['current_order']
+    return jsonify(
+        username=session.get('username'), order_id=order.id if order else None,
+        subscription_csrf=data['subscription_csrf'],
+        current_product_html=render_template('_current_product.html', **data),
+        message=' '.join(get_flashed_messages(category_filter=['subscription-status'])),
     )
 
 
@@ -1654,6 +1676,15 @@ def subscription_content(kind, token):
     return response
 
 
+def purchase_page_data(user):
+    return {
+        'direct_purchase': user.can_purchase_without_payment and not user.stripe_sandbox,
+        'stripe_test_mode': user.stripe_sandbox,
+        'purchase_user_id': user.id,
+        'purchase_csrf': session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
+    }
+
+
 @app.route('/purchase')
 def purchase():
     if 'user_id' not in session:
@@ -1661,11 +1692,33 @@ def purchase():
     user = db.session.get(User, session['user_id'])
     if user is None or user.deleted_at is not None:
         return redirect(url_for('login'))
-    direct_purchase = user.can_purchase_without_payment and not user.stripe_sandbox
-    return render_template('purchase.html', direct_purchase=direct_purchase,
-                           username=session.get('username'), purchase_plans=PURCHASE_PLANS,
-                           purchase_csrf=session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
-                           stripe_test_mode=user.stripe_sandbox)
+    static = cached_member_page(
+        'purchase', repr(PURCHASE_PLANS), ['templates/purchase.html'],
+        lambda: render_template('purchase.html', username='会员', static_page=True,
+                                purchase_plans=PURCHASE_PLANS, purchase_user_id=None,
+                                purchase_csrf=None),
+    )
+    if static is not None:
+        return static
+    return render_template('purchase.html', username=session.get('username'),
+                           purchase_plans=PURCHASE_PLANS, **purchase_page_data(user))
+
+
+@app.get('/api/page-data/purchase')
+def purchase_page_state():
+    if 'user_id' not in session:
+        return jsonify(error='请先登录'), 401
+    user = db.session.get(User, session['user_id'])
+    return jsonify(username=session.get('username'), **purchase_page_data(user))
+
+
+@app.after_request
+def protect_member_page_data(response):
+    if request.endpoint in ('home_page_state', 'purchase_page_state'):
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.vary.add('Cookie')
+    return response
+
 
 SOFTWARE_DOWNLOAD_EXTENSIONS = (
     '.apk', '.appimage', '.deb', '.dmg', '.exe', '.ipa', '.msi', '.msix',
@@ -1711,6 +1764,12 @@ def software_downloads():
     legacy_files = list_software_downloads(directory)
     if legacy_files:
         groups.append((None, '其他软件', legacy_files))
+    static = cached_member_page(
+        'downloads', json.dumps(groups, ensure_ascii=False), ['templates/downloads.html'],
+        lambda: render_template('downloads.html', username='会员', groups=groups),
+    )
+    if static is not None:
+        return static
     return render_template('downloads.html', username=session.get('username'), groups=groups)
 
 
@@ -1768,36 +1827,44 @@ def tutorial_page(platform=None, stored=''):
             return render_platform_tutorial(platform, json.loads(stored) if stored else {}, shared=shared)
         return render_template('tutorial.html', username='会员' if shared else session.get('username'))
 
-    if request.headers.get('X-Web3x-Tutorial-Static') == '1':
-        directory = Path('/var/cache/web3x/tutorials')
-        root = Path(app.root_path)
-        templates = ['templates/base.html', 'templates/tutorial.html']
-        if platform:
-            templates = ['templates/base.html', 'templates/tutorials/guide.html',
-                         f'templates/tutorials/{platform}.html', 'data/tutorial_image_sizes.json']
-        try:
-            revision = hashlib.sha256(stored.encode('utf-8'))
-            for name in [*templates, 'app.py']:
-                metadata = (root / name).stat()
-                revision.update(repr((name, metadata.st_mtime_ns, metadata.st_size)).encode())
-            filename = f'{platform or "index"}-{revision.hexdigest()}.html'
-            target = directory / filename
-            if not target.is_file():
-                html = render(shared=True)
-                with tempfile.NamedTemporaryFile(dir=directory, mode='w', encoding='utf-8', delete=False) as temp:
-                    staging = Path(temp.name)
-                    try:
-                        temp.write(html)
-                        temp.flush()
-                        os.fchmod(temp.fileno(), 0o640)
-                        staging.replace(target)
-                    finally:
-                        staging.unlink(missing_ok=True)
-            return Response(headers={'X-Accel-Redirect': f'/_tutorial-pages/{filename}'})
-        except OSError:
-            app.logger.exception('无法写入静态教程，改为动态渲染')
-
+    templates = ['templates/tutorial.html']
+    if platform:
+        templates = ['templates/tutorials/guide.html', f'templates/tutorials/{platform}.html',
+                     'data/tutorial_image_sizes.json']
+    static = cached_member_page(platform or 'index', stored, templates, lambda: render(shared=True))
+    if static is not None:
+        return static
     return Response(render(), headers={'Cache-Control': 'private, no-store'}, mimetype='text/html')
+
+
+def cached_member_page(page, content_revision, sources, render):
+    if request.headers.get('X-Web3x-Tutorial-Static') != '1':
+        return None
+
+    directory = Path('/var/cache/web3x/tutorials')
+    root = Path(app.root_path)
+    try:
+        revision = hashlib.sha256(content_revision.encode('utf-8'))
+        for name in ['templates/base.html', 'app.py', *sources]:
+            metadata = (root / name).stat()
+            revision.update(repr((name, metadata.st_mtime_ns, metadata.st_size)).encode())
+        filename = f'{page}-{revision.hexdigest()}.html'
+        target = directory / filename
+        if not target.is_file():
+            html = render()
+            with tempfile.NamedTemporaryFile(dir=directory, mode='w', encoding='utf-8', delete=False) as temp:
+                staging = Path(temp.name)
+                try:
+                    temp.write(html)
+                    temp.flush()
+                    os.fchmod(temp.fileno(), 0o640)
+                    staging.replace(target)
+                finally:
+                    staging.unlink(missing_ok=True)
+        return Response(headers={'X-Accel-Redirect': f'/_tutorial-pages/{filename}'})
+    except OSError:
+        app.logger.exception('无法写入静态页面，改为动态渲染')
+        return None
 
 
 @app.route('/tutorial/mac', defaults={'platform': 'mac'})
