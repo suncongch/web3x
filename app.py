@@ -143,14 +143,32 @@ PURCHASE_PLANS = {
         'extend_days': 30,
     },
     'Web 入门套件': {
+        'billing_period': '每月',
+        'icon': '📱',
         'price_cents': 1200,
         'activate_total_gb': 100,
         'extend_days': 31,
     },
     'web 高级套件': {
+        'billing_period': '每季度',
+        'icon': '🚀',
         'price_cents': 3000,
         'activate_total_gb': 100,
         'extend_days': 92,
+    },
+    'Web 半年套件': {
+        'billing_period': '每半年',
+        'icon': '📅',
+        'price_cents': 6000,
+        'activate_total_gb': 100,
+        'extend_days': 183,
+    },
+    'Web 年度套件': {
+        'billing_period': '每年',
+        'icon': '🗓️',
+        'price_cents': 12000,
+        'activate_total_gb': 100,
+        'extend_days': 365,
     },
 }
 

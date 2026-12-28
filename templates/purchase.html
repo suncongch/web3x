@@ -66,7 +66,8 @@
 
     .product-footer {
         display: flex;
-        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
         align-items: center;
         margin-top: 15px;
         padding-top: 15px;
@@ -225,37 +226,22 @@
 </div>
 
 <div class="products-grid" id="products-grid">
+    {% for name, plan in purchase_plans.items() if plan.price_cents is defined %}
     <div class="product-card">
-        <div class="product-image">📱</div>
+        <div class="product-image">{{ plan.icon }}</div>
         <div class="product-content">
-            <div class="product-name">Web 入门套件</div>
+            <div class="product-name">{{ name }}</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['Web 入门套件'].price_cents / 100) }}{% endif %}</span> 每月</div>
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
+                <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(plan.price_cents / 100) }}{% endif %}</span> {{ plan.billing_period }}</div>
+                <button class="buy-btn" type="button" data-purchase-plan="{{ name }}"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
                 {% if not direct_purchase %}
-                <button class="buy-btn" type="button" data-purchase-plan="Web 入门套件" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
+                <button class="buy-btn" type="button" data-purchase-plan="{{ name }}" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
                 {% endif %}
             </div>
         </div>
     </div>
-
-    <div class="product-card">
-        <div class="product-image">🚀</div>
-        <div class="product-content">
-            <div class="product-name">web 高级套件</div>
-            <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
-            <div class="product-footer">
-                <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(purchase_plans['web 高级套件'].price_cents / 100) }}{% endif %}</span> 每季度</div>
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
-                {% if not direct_purchase %}
-                <button class="buy-btn" type="button" data-purchase-plan="web 高级套件" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
-                {% endif %}
-            </div>
-        </div>
-    </div>
-
-    
+    {% endfor %}
 </div>
 
 <dialog class="payment-dialog" id="payment-dialog" aria-labelledby="payment-title">
