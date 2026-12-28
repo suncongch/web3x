@@ -234,6 +234,21 @@ server {
 }
 ```
 
+### 邮箱到期提醒
+
+填写个人邮箱的用户默认开启提醒，可在首页订阅管理中关闭。任务每小时检查一次，在到期前 3 天内为同一到期时间发送一封邮件。服务需要可用的 3x-ui 与 `GMAIL_SMTP_USERNAME`、`GMAIL_SMTP_APP_PASSWORD`。
+
+当前线上部署目录为 `/usr/web/web3x`。部署含此功能的版本后，首次启用定时任务时执行以下命令。
+
+```bash
+sudo install -m 644 /usr/web/web3x/scripts/web3x-expiry-reminders.service /etc/systemd/system/
+sudo install -m 644 /usr/web/web3x/scripts/web3x-expiry-reminders.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now web3x-expiry-reminders.timer
+```
+
+使用 `sudo systemctl list-timers web3x-expiry-reminders.timer` 查看运行计划，使用 `sudo journalctl -u web3x-expiry-reminders.service` 查看发送结果。
+
 ## 故障排除
 
 ### 问题 1: 模块导入错误

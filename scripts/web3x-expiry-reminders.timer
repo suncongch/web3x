@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Web3X subscription expiration reminders hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

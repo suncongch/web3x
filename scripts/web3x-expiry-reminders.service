@@ -1,0 +1,10 @@
+[Unit]
+Description=Send Web3X subscription expiration reminders
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=web3x
+WorkingDirectory=/usr/web/web3x
+ExecStart=/usr/web/web3x/venv/bin/flask --app app send-expiry-reminders

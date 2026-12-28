@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}可用节点 - malasong.date{% endblock %}
+{% block extra_css %}
+<style>
+    .nodes-heading { margin: 0 0 16px; }
+    .nodes-clients { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+    .nodes-clients a { padding: 8px 14px; border: 1px solid #cbd5e0; border-radius: 6px; color: #334155; text-decoration: none; }
+    .nodes-clients a[aria-current] { background: #5145bb; border-color: #5145bb; color: white; }
+    .nodes-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid #e2e8f0; }
+    .nodes-list li { padding: 14px 0; border-bottom: 1px solid #e2e8f0; overflow-wrap: anywhere; }
+    .nodes-list h2 { margin: 0; font-size: 16px; }
+    .nodes-list p { margin: 4px 0 0; color: #4a5568; white-space: pre-line; }
+    .nodes-message { color: #4a5568; }
+</style>
+{% endblock %}
+{% block content %}
+<h1 class="nodes-heading">可用节点</h1>
+<nav class="nodes-clients" aria-label="订阅客户端">
+    <a href="{{ url_for('user_nodes') }}"{% if kind == 'clash' %} aria-current="page"{% endif %}>Clash</a>
+    <a href="{{ url_for('user_nodes', client='shadowrocket') }}"{% if kind == 'shadowrocket' %} aria-current="page"{% endif %}>Shadowrocket</a>
+</nav>
+{% if message %}
+    <p class="nodes-message" role="status">{{ message }}</p>
+{% elif nodes %}
+    <ul class="nodes-list">
+        {% for name, description in nodes.items() %}
+            <li>
+                <h2>{{ name }}</h2>
+                {% if description %}<p>{{ description }}</p>{% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+{% else %}
+    <p class="nodes-message" role="status">当前订阅没有可显示的节点。</p>
+{% endif %}
+{% endblock %}

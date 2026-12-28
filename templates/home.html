@@ -117,6 +117,10 @@
         overflow-wrap: anywhere;
     }
 
+    .expiry-email-settings { margin-top: 18px; }
+    .expiry-email-settings label { display: inline-flex; align-items: center; gap: 8px; }
+    .expiry-email-settings p { margin: 4px 0 0; }
+
     @media (max-width: 768px) {
         .welcome-section h1 {
             font-size: 24px;
@@ -152,6 +156,16 @@
         <a href="{{ url_for('purchase') }}">续订</a>
         <button type="button" data-subscription-action="cancel" aria-haspopup="dialog"{% if not current_order %} disabled{% endif %}>取消订阅</button>
         <button type="button" data-subscription-action="reset" aria-haspopup="dialog"{% if not current_order %} disabled{% endif %}>重置订阅链接</button>
+    </div>
+    <div class="expiry-email-settings">
+        <label>
+            <input type="checkbox" id="expiry-email-toggle" aria-describedby="expiry-email-help"
+                   {% if not static_page and expiry_email_enabled|default(true) %}checked{% endif %}
+                   {% if static_page or not expiry_email_available|default(true) %}disabled{% endif %}>
+            邮箱到期提醒
+        </label>
+        <p id="expiry-email-help">{% if not static_page and not expiry_email_available|default(true) %}未填写邮箱，无法接收到期提醒。{% else %}开启后，订阅即将到期时会发送邮件。{% endif %}</p>
+        <p id="expiry-email-status" role="status"></p>
     </div>
     <p id="subscription-message" role="status" aria-live="polite">{% if not static_page %}{{ get_flashed_messages(category_filter=['subscription-status'])|join(' ') }}{% endif %}</p>
     <div id="subscription-links" hidden>
@@ -207,6 +221,9 @@
     const subscriptionMessage = document.getElementById('subscription-message');
     const subscriptionLinks = document.getElementById('subscription-links');
     const subscriptionDialog = document.getElementById('subscription-confirm');
+    const expiryEmailToggle = document.getElementById('expiry-email-toggle');
+    const expiryEmailHelp = document.getElementById('expiry-email-help');
+    const expiryEmailStatus = document.getElementById('expiry-email-status');
     let orderId = {{ (current_order.id if current_order else none)|tojson }};
     let subscriptionCsrf = {{ subscription_csrf|tojson }};
     const actionSettings = {
@@ -264,6 +281,11 @@
             document.getElementById('home-current-product').innerHTML = data.current_product_html;
             orderId = data.order_id;
             subscriptionCsrf = data.subscription_csrf;
+            expiryEmailToggle.checked = data.expiry_email_enabled;
+            expiryEmailToggle.disabled = !data.expiry_email_available;
+            if (!data.expiry_email_available) {
+                expiryEmailHelp.textContent = '未填写邮箱，无法接收到期提醒。';
+            }
             subscriptionMessage.textContent = data.message;
             setSubscriptionBusy(false);
         } catch {
@@ -272,6 +294,28 @@
     }
     loadHomeState();
     {% endif %}
+
+    expiryEmailToggle.addEventListener('change', async () => {
+        const enabled = expiryEmailToggle.checked;
+        expiryEmailToggle.disabled = true;
+        expiryEmailStatus.textContent = '正在保存…';
+        try {
+            const response = await fetch({{ url_for('update_expiry_email')|tojson }}, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-Token': subscriptionCsrf},
+                body: JSON.stringify({enabled}),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || '无法保存设置。');
+            expiryEmailToggle.checked = data.enabled;
+            expiryEmailStatus.textContent = data.enabled ? '邮箱到期提醒已开启。' : '邮箱到期提醒已关闭。';
+        } catch (error) {
+            expiryEmailToggle.checked = !enabled;
+            expiryEmailStatus.textContent = error.message || '无法保存设置。';
+        } finally {
+            expiryEmailToggle.disabled = false;
+        }
+    });
 
     subscriptionButton.addEventListener('click', async () => {
         setSubscriptionBusy(true);

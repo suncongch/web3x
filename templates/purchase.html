@@ -65,10 +65,8 @@
     }
 
     .product-footer {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
         gap: 8px;
-        align-items: center;
         margin-top: 15px;
         padding-top: 15px;
         border-top: 1px solid #e2e8f0;
@@ -78,6 +76,11 @@
         font-size: 20px;
         font-weight: bold;
         color: #667eea;
+    }
+
+    .product-payment-buttons {
+        display: flex;
+        gap: 8px;
     }
 
     .buy-btn {
@@ -90,6 +93,11 @@
         font-size: 14px;
         font-weight: 600;
         transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+
+    .product-payment-buttons .buy-btn {
+        flex: 1;
+        padding-inline: 8px;
     }
 
     .buy-btn:hover {
@@ -234,10 +242,12 @@
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
                 <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(plan.price_cents / 100) }}{% endif %}</span> {{ plan.billing_period }}</div>
-                <button class="buy-btn" type="button" data-purchase-plan="{{ name }}"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
-                {% if not direct_purchase %}
-                <button class="buy-btn" type="button" data-purchase-plan="{{ name }}" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
-                {% endif %}
+                <div class="product-payment-buttons">
+                    <button class="buy-btn" type="button" data-purchase-plan="{{ name }}"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
+                    {% if not direct_purchase %}
+                    <button class="buy-btn" type="button" data-purchase-plan="{{ name }}" data-provider="alipay"{% if static_page %} disabled{% endif %}>支付宝付款</button>
+                    {% endif %}
+                </div>
             </div>
         </div>
     </div>

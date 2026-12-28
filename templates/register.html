@@ -62,6 +62,13 @@
             box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
         }
 
+        .field-hint {
+            margin-top: 8px;
+            color: #4a5568;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+
         .error-message {
             background: #fed7d7;
             color: #c53030;
@@ -160,7 +167,9 @@
 
             <div class="form-group">
                 <label for="email">邮箱（选填）</label>
-                <input type="email" id="email" name="email" maxlength="120" placeholder="不填则自动生成客户端邮箱">
+                <input type="email" id="email" name="email" maxlength="120" autocomplete="email"
+                       placeholder="请输入个人邮箱" aria-describedby="email-hint">
+                <p class="field-hint" id="email-hint">建议填写常用的个人邮箱，以便接收账户通知和密码重置验证码。留空将无法收到这些邮件。</p>
             </div>
 
             <div class="form-group">

@@ -7,6 +7,8 @@
     .node-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; padding: 8px; background: white; border-radius: 5px; cursor: grab; }
     .node-list span { flex: 1 0 160px; overflow-wrap: anywhere; }
     .node-list button { padding: 6px 8px; }
+    .node-description { flex: 1 0 100%; margin: 0; }
+    .node-description textarea { box-sizing: border-box; width: 100%; font: inherit; padding: 8px; resize: vertical; }
     .node-list li.dragging { opacity: .45; }
     .node-submit { margin-top: 16px; }
     @media (max-width: 700px) { .node-groups { grid-template-columns: 1fr; } }
@@ -27,6 +29,7 @@
     <form method="post" id="node-editor">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="node_lists">
+        <input type="hidden" name="node_descriptions">
         <div class="node-groups">
             {% for key, heading, nodes in [('ranked', '启用', ranked), ('blocked', '已屏蔽', blocked)] %}
             <section aria-labelledby="{{ key }}-heading">
@@ -38,6 +41,10 @@
                         <button type="button" data-action="up" aria-label="上移 {{ node }}">↑</button>
                         <button type="button" data-action="down" aria-label="下移 {{ node }}">↓</button>
                         <button type="button" data-action="move">{{ '屏蔽' if key == 'ranked' else '恢复' }}</button>
+                        <label class="node-description">
+                            节点描述
+                            <textarea rows="2" maxlength="{{ description_limit }}" aria-label="{{ node }}的描述">{{ descriptions.get(node, '') }}</textarea>
+                        </label>
                     </li>
                     {% endfor %}
                 </ul>
@@ -74,6 +81,8 @@
         save.disabled = false;
     });
 
+    editor.addEventListener('input', () => { save.disabled = false; });
+
     editor.addEventListener('dragstart', event => {
         dragged = event.target.closest('li');
         if (!dragged) return;
@@ -108,12 +117,17 @@
     }
 
     document.getElementById('node-refresh').addEventListener('submit', event => {
-        if (!save.disabled && !window.confirm('排序或屏蔽设置尚未保存。继续刷新？')) event.preventDefault();
+        if (!save.disabled && !window.confirm('节点设置尚未保存。继续刷新？')) event.preventDefault();
     });
 
     editor.addEventListener('submit', () => {
         const names = list => Array.from(list.children, item => item.querySelector('span').textContent);
         editor.elements.node_lists.value = JSON.stringify({ranked: names(ranked), blocked: names(blocked)});
+        const descriptions = Array.from(editor.querySelectorAll('.node-list li'), item => [
+            item.querySelector('span').textContent,
+            item.querySelector('textarea').value,
+        ]);
+        editor.elements.node_descriptions.value = JSON.stringify(Object.fromEntries(descriptions));
     });
 </script>
 {% endblock %}

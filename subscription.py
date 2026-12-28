@@ -26,6 +26,10 @@ class SubscriptionError(Exception):
     pass
 
 
+class SubscriptionUnavailable(SubscriptionError):
+    pass
+
+
 RULE_CACHE_TTL = 7 * 24 * 60 * 60
 RULE_CACHE_RETRY = 5 * 60
 EXTRA_SUB_CACHE_TTL = 7 * 24 * 60 * 60
@@ -42,6 +46,7 @@ class SubscriptionResult:
     upload: int
     download: int
     total: int
+    nodes: tuple[tuple[str, str], ...] = ()
 
 
 def safe_url(value, *, allow_query=False, allow_http=False):
@@ -402,7 +407,7 @@ def node_identity(name, *, email=None):
 
 
 def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=(), *,
-                ranked_nodes=(), blocked_nodes=frozenset(), email=None):
+                ranked_nodes=(), blocked_nodes=frozenset(), email=None, node_labels=None):
     all_proxies = [(proxy, node_identity(proxy['name'], email=email)) for proxy in clash_config(primary)['proxies']]
     for text in extras:
         all_proxies.extend((proxy, node_identity(proxy['name'])) for proxy in clash_config(text)['proxies'])
@@ -412,6 +417,7 @@ def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=(),
         cached = _timed('clash_rule_config', cached_rule_config)
         parsed = parse_config(cached['config'])
         proxies, names, node_ranks = [], set(), {}
+        identities = {}
         for proxy, identity in all_proxies:
             if identity in blocked_nodes or not include_pattern.search(proxy['name']):
                 continue
@@ -426,6 +432,8 @@ def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=(),
                 node_ranks[unique] = positions.get(identity, len(positions))
             elif node_order:
                 node_ranks[unique] = node_order_rank(node_order, proxy['name'], unique)
+            if node_labels is not None:
+                identities[unique] = identity
             proxy['name'] = unique
             proxies.append(proxy)
         if not proxies and not blocked_nodes:
@@ -442,6 +450,9 @@ def build_clash(primary, extras, include_pattern=INCLUDE_PATTERN, node_order=(),
                 raise ClashConfigError('分流规则缓存不完整，请刷新缓存') from exc
 
         config['rules'] = build_rules(parsed, cached_rule)
+        if node_labels is not None:
+            node_labels.extend((node_identity(proxy['name'], email=email), identities[proxy['name']])
+                               for proxy in proxies)
     except ClashConfigError as exc:
         raise SubscriptionError(str(exc)) from exc
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
@@ -497,7 +508,7 @@ def validate_client(panel, email, username):
     if total < 0 or used < 0:
         raise SubscriptionError('客户端流量信息无效')
     if not client['enable'] or (expiry > 0 and expiry <= int(time.time() * 1000)) or (total > 0 and used >= total):
-        raise SubscriptionError('客户端已停用、过期或流量已用完')
+        raise SubscriptionUnavailable('客户端已停用、过期或流量已用完')
     return sub_id, expiry, total
 
 
@@ -513,7 +524,7 @@ def panel_subscription(panel, email, username, kind):
             raise SubscriptionError(f'无法获取当前用户的客户端流量：{exc}') from exc
         upload, download = traffic['up'], traffic['down']
         if total > 0 and upload + download >= total:
-            raise SubscriptionError('客户端已停用、过期或流量已用完')
+            raise SubscriptionUnavailable('客户端已停用、过期或流量已用完')
     agent = 'clash-verge/v2.3.1' if kind == 'clash' else 'Shadowrocket'
     primary = _timed('primary_source', fetch_subscription,
                      base + '/' + quote(sub_id, safe=''), agent)
@@ -604,16 +615,19 @@ def inventory_nodes(panel, *, force=False):
 
 
 def build_subscription(panel, email, username, kind, *, include_external_nodes=False,
-                       include_pattern=INCLUDE_PATTERN, node_order=(), ranked_nodes=(), blocked_nodes=frozenset()):
+                       include_pattern=INCLUDE_PATTERN, node_order=(), ranked_nodes=(), blocked_nodes=frozenset(),
+                       include_node_labels=False):
     urls = extra_urls() if include_external_nodes else []
     primary, expiry, upload, download, total = panel_subscription(panel, email, username, kind)
     agent = SUBSCRIPTION_AGENTS[kind]
     sources = [_timed(f'extra_source_{index}', cached_extra_subscription, url, kind, agent)
                for index, url in enumerate(urls, start=1)]
     if kind == 'clash':
+        labels = [] if include_node_labels else None
         content = _timed('clash_render', build_clash, primary, sources, include_pattern, node_order,
-                         ranked_nodes=ranked_nodes, blocked_nodes=blocked_nodes, email=email)
-        return SubscriptionResult(content, expiry, upload, download, total)
+                         ranked_nodes=ranked_nodes, blocked_nodes=blocked_nodes, email=email,
+                         node_labels=labels)
+        return SubscriptionResult(content, expiry, upload, download, total, tuple(labels or ()))
     links = [(link, node_identity(link_node_name(link), email=email)) for link in parse_links(primary)]
     for text in sources:
         links.extend((link, node_identity(link_node_name(link))) for link in parse_links(text))
@@ -622,6 +636,8 @@ def build_subscription(panel, email, username, kind, *, include_external_nodes=F
         links.sort(key=lambda item: positions.get(item[1], len(positions)))
     elif node_order:
         links.sort(key=lambda item: node_order_rank(node_order, item[1]))
-    content = '\n'.join(link for link, name in links if name not in blocked_nodes)
+    links = [(link, name) for link, name in links if name not in blocked_nodes]
+    content = '\n'.join(link for link, _ in links)
+    labels = tuple((name, name) for _, name in links) if include_node_labels else ()
     return SubscriptionResult(base64.b64encode(content.encode('utf-8')).decode('ascii'),
-                              expiry, upload, download, total)
+                              expiry, upload, download, total, labels)

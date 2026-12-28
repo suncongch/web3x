@@ -29,10 +29,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from clash_config import INCLUDE_PATTERN, node_order_rank
 from three_xui import PanelError, ThreeXUI
-from subscription import (USAGE_NODE_NAME, SubscriptionError, build_subscription, cached_rule_config, clash_attachment_filename,
+from subscription import (REMAINING_DAYS_NODE_NAME, USAGE_NODE_NAME, SubscriptionError,
+                          SubscriptionUnavailable, build_subscription, cached_rule_config, clash_attachment_filename,
                           extra_urls, inventory_nodes, node_identity, panel_subscription_base, public_url)
 from urllib.parse import quote
 
+import click
 import requests
 import stripe
 from alipay_checkout import PAYMENT_TTL, alipay_settings, payment_fields, precreate_qr, valid_notification
@@ -70,6 +72,8 @@ class User(db.Model):
     can_purchase_without_payment = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     show_flclash_usage = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     stripe_sandbox = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    expiry_email_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
+    expiry_email_sent_for = db.Column(db.BigInteger, nullable=False, default=0, server_default='0')
     deleted_at = db.Column(db.DateTime, nullable=True)
     session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
 
@@ -265,6 +269,10 @@ with app.app_context(), db.engine.begin() as connection:
             'ALTER TABLE user ADD COLUMN show_flclash_usage BOOLEAN NOT NULL DEFAULT 0')
     if 'stripe_sandbox' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN stripe_sandbox BOOLEAN NOT NULL DEFAULT 0')
+    if 'expiry_email_enabled' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN expiry_email_enabled BOOLEAN NOT NULL DEFAULT 1')
+    if 'expiry_email_sent_for' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN expiry_email_sent_for BIGINT NOT NULL DEFAULT 0')
     stripe_columns = {column['name'] for column in inspect(connection).get_columns('stripe_payment')}
     if 'livemode' not in stripe_columns:
         connection.exec_driver_sql('ALTER TABLE stripe_payment ADD COLUMN livemode BOOLEAN NOT NULL DEFAULT 0')
@@ -714,6 +722,15 @@ def node_lists():
     return tuple(name for name in ranked if name not in blocked), blocked
 
 
+NODE_DESCRIPTIONS_KEY = 'subscription_node_descriptions'
+NODE_DESCRIPTION_LIMIT = 280
+
+
+def node_descriptions():
+    setting = db.session.get(AppSetting, NODE_DESCRIPTIONS_KEY)
+    return json.loads(setting.value) if setting else {}
+
+
 @app.route('/admin/node-order', methods=['GET', 'POST'])
 def admin_update_node_order():
     username, password_hash = admin_configuration()
@@ -741,11 +758,33 @@ def admin_update_node_order():
             abort(400, '节点名称无效或重复')
         previous_ranked, previous_blocked = node_lists()
         submitted = set(nodes)
+        raw_descriptions = request.form.get('node_descriptions')
+        descriptions = None
+        if raw_descriptions is not None:
+            if len(raw_descriptions) > 512_000:
+                abort(400, '节点描述过长')
+            try:
+                updates = json.loads(raw_descriptions)
+            except ValueError:
+                abort(400, '节点描述格式无效')
+            if not isinstance(updates, dict) or not updates.keys() <= submitted or any(
+                    not isinstance(description, str) or len(description) > NODE_DESCRIPTION_LIMIT
+                    for description in updates.values()):
+                abort(400, '节点描述无效')
+            descriptions = node_descriptions()
+            for name, description in updates.items():
+                if description.strip():
+                    descriptions[name] = description.strip()
+                else:
+                    descriptions.pop(name, None)
         # The editor shows live inventory only. Keep preferences for temporarily unavailable nodes.
         data['ranked'].extend(name for name in previous_ranked if name not in submitted)
         data['blocked'].extend(sorted(previous_blocked - submitted))
         try:
             db.session.merge(AppSetting(key='subscription_node_lists', value=json.dumps(data, ensure_ascii=False)))
+            if descriptions is not None:
+                db.session.merge(AppSetting(key=NODE_DESCRIPTIONS_KEY,
+                                            value=json.dumps(descriptions, ensure_ascii=False)))
             db.session.commit()
         except SQLAlchemyError:
             db.session.rollback()
@@ -771,6 +810,7 @@ def admin_update_node_order():
     if not ranked and keywords:
         remaining.sort(key=lambda name: node_order_rank(keywords, name))
     return render_template('admin_node_order.html', ranked=[*ranked, *remaining], blocked=sorted(blocked),
+                           descriptions=node_descriptions(), description_limit=NODE_DESCRIPTION_LIMIT,
                            warnings=warnings, refreshed=refresh, csrf_token=admin_csrf_token())
 
 
@@ -873,6 +913,8 @@ def erase_user_records(user):
     user.can_purchase_without_payment = False
     user.show_flclash_usage = False
     user.stripe_sandbox = False
+    user.expiry_email_enabled = False
+    user.expiry_email_sent_for = 0
     user.session_version = 0
     user.deleted_at = user.deleted_at or datetime.utcnow()
     return filenames
@@ -1096,6 +1138,66 @@ def send_gmail_message(recipient, subject, body, *, sender_name='Web3X'):
     except (OSError, ValueError, MessageError) as exc:
         current_app.logger.warning('Gmail 发送失败：error_type=%s', type(exc).__name__)
         return False
+
+
+EXPIRY_NOTICE_DAYS = 3
+
+
+@app.cli.command('send-expiry-reminders')
+def send_expiry_reminders():
+    """Send one email per subscription expiration in the reminder window."""
+    if not all(gmail_credentials()):
+        raise click.ClickException('Gmail SMTP 尚未配置')
+
+    now = datetime.now(timezone.utc)
+    start_ms = int(now.timestamp() * 1000)
+    end_ms = int((now + timedelta(days=EXPIRY_NOTICE_DAYS)).timestamp() * 1000)
+    try:
+        panel = ThreeXUI()
+        panel.login()
+        clients = {
+            (client['email'], client.get('comment')): client['expiryTime']
+            for client in panel.list_clients()
+            if client.get('enable') is True and isinstance(client.get('comment'), str)
+            and type(client.get('expiryTime')) is int and start_ms < client['expiryTime'] <= end_ms
+        }
+    except PanelError as exc:
+        raise click.ClickException('无法读取 3x-ui 到期信息') from exc
+
+    users = db.session.execute(db.select(User.id, User.username, User.email).where(
+        User.deleted_at.is_(None), User.expiry_email_enabled.is_(True), User.email.contains('@')
+    )).all()
+    db.session.rollback()
+    sent = failed = 0
+    for user_id, username, email in users:
+        expiry = clients.get((email, username))
+        if expiry is None:
+            continue
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            continue
+        user = db.session.get(User, user_id)
+        if (user.email != email or user.username != username or not user.expiry_email_enabled
+                or user.expiry_email_sent_for == expiry or current_product(user_id) is None):
+            db.session.rollback()
+            continue
+        previous = user.expiry_email_sent_for
+        user.expiry_email_sent_for = expiry
+        db.session.commit()
+
+        expires_at = datetime.fromtimestamp(expiry / 1000, timezone(timedelta(hours=8)))
+        body = f'你的 Web3X 订阅将于 {expires_at:%Y-%m-%d %H:%M}（北京时间）到期。如需继续使用，请登录网站续订。'
+        if send_gmail_message(email, 'Web3X 订阅即将到期', body):
+            sent += 1
+        else:
+            # Retry a failed delivery during the reminder window without overwriting a newer claim.
+            User.query.filter_by(id=user_id, expiry_email_sent_for=expiry, deleted_at=None).update(
+                {'expiry_email_sent_for': previous}, synchronize_session=False)
+            db.session.commit()
+            failed += 1
+    click.echo(f'已发送 {sent} 封到期提醒。')
+    if failed:
+        raise click.ClickException(f'{failed} 封提醒发送失败，将在下次运行时重试。')
 
 
 def send_support_notification(recipient, subject, body, path, ticket_id):
@@ -1487,6 +1589,8 @@ def home_page_data():
         'current_order': order,
         'usage_info': current_usage_info(user) if order else None,
         'subscription_csrf': session.setdefault('subscription_csrf', secrets.token_urlsafe(32)),
+        'expiry_email_enabled': user.expiry_email_enabled,
+        'expiry_email_available': '@' in user.email,
     }
 
 
@@ -1504,6 +1608,47 @@ def home():
     return render_template('home.html', username=session.get('username'), **home_page_data())
 
 
+@app.get('/nodes')
+def user_nodes():
+    user_id = session.get('user_id')
+    if user_id is None:
+        return redirect(url_for('login'))
+    user = db.session.get(User, user_id)
+    kind = request.args.get('client', 'clash')
+    if kind not in ('clash', 'shadowrocket'):
+        abort(404)
+
+    rows = {}
+    message = None
+    status = 200
+    if current_product(user.id) is None:
+        message = '当前没有可用订阅，请先购买套餐。'
+    else:
+        try:
+            ranked, blocked = node_lists()
+            labels = build_subscription(
+                ThreeXUI(), user.email, user.username, kind,
+                include_external_nodes=user.can_use_external_nodes,
+                include_pattern=current_node_filter_pattern(), node_order=current_node_order(),
+                ranked_nodes=ranked, blocked_nodes=blocked | {USAGE_NODE_NAME, REMAINING_DAYS_NODE_NAME},
+                include_node_labels=True,
+            ).nodes
+            descriptions = node_descriptions()
+            for name, identity in labels:
+                if name:
+                    rows.setdefault(name, descriptions.get(identity))
+        except SubscriptionUnavailable:
+            message = '订阅已停用、过期或流量已用完。'
+        except (SubscriptionError, PanelError, SQLAlchemyError) as exc:
+            db.session.rollback()
+            current_app.logger.warning('读取可用节点失败：user_id=%s error_type=%s', user_id, type(exc).__name__)
+            message = '暂时无法读取可用节点。请确认订阅有效，或稍后重试。'
+            status = 503
+    return Response(render_template('nodes.html', username=user.username, kind=kind, nodes=rows,
+                                    message=message),
+                    status=status, mimetype='text/html', headers={'Cache-Control': 'private, no-store'})
+
+
 @app.get('/api/page-data/home')
 def home_page_state():
     if 'user_id' not in session:
@@ -1513,9 +1658,40 @@ def home_page_state():
     return jsonify(
         username=session.get('username'), order_id=order.id if order else None,
         subscription_csrf=data['subscription_csrf'],
+        expiry_email_enabled=data['expiry_email_enabled'],
+        expiry_email_available=data['expiry_email_available'],
         current_product_html=render_template('_current_product.html', **data),
         message=' '.join(get_flashed_messages(category_filter=['subscription-status'])),
     )
+
+
+@app.post('/api/subscription/expiry-email')
+def update_expiry_email():
+    user_id = session.get('user_id')
+    if user_id is None:
+        return jsonify(error='请先登录'), 401
+    expected = session.get('subscription_csrf')
+    supplied = request.headers.get('X-CSRF-Token', '')
+    if not isinstance(expected, str) or not expected or not secrets.compare_digest(expected.encode(), supplied.encode()):
+        return jsonify(error='请求验证失败，请刷新页面后重试'), 400
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or type(payload.get('enabled')) is not bool:
+        return jsonify(error='提醒设置无效'), 400
+    try:
+        if not lock_active_user(user_id):
+            db.session.rollback()
+            return jsonify(error='请先登录'), 401
+        user = db.session.get(User, user_id)
+        if '@' not in user.email:
+            db.session.rollback()
+            return jsonify(error='未填写邮箱，无法接收到期提醒'), 409
+        user.expiry_email_enabled = payload['enabled']
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('保存到期提醒设置失败')
+        return jsonify(error='无法保存到期提醒设置，请稍后重试'), 500
+    return jsonify(enabled=payload['enabled'])
 
 
 @app.route('/api/subscription-links', methods=['POST'])
@@ -1732,7 +1908,7 @@ def purchase_page_state():
 
 @app.after_request
 def protect_member_page_data(response):
-    if request.endpoint in ('home_page_state', 'purchase_page_state'):
+    if request.endpoint in ('home_page_state', 'purchase_page_state', 'update_expiry_email'):
         response.headers['Cache-Control'] = 'private, no-store'
         response.vary.add('Cookie')
     return response
