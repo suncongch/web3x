@@ -234,6 +234,10 @@ server {
 }
 ```
 
+### 注册优惠链接
+
+分享 `https://malasong.date/register?promo=quarter80`。通过该链接完成注册的账号，日后购买季度、半年或年度套餐时享八折，月付按原价。可在部署目录的 `.env` 中设置 `REGISTRATION_PROMO_CODE` 来更换链接参数值，设为空可停止通过链接发放新资格。修改后重启服务。已注册账号的优惠资格保存在账号中。
+
 ### 邮箱到期提醒
 
 填写个人邮箱的用户默认开启提醒，可在首页订阅管理中关闭。任务每小时检查一次，在到期前 3 天内为同一到期时间发送一封邮件。服务需要可用的 3x-ui 与 `GMAIL_SMTP_USERNAME`、`GMAIL_SMTP_APP_PASSWORD`。

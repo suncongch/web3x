@@ -216,6 +216,7 @@
 {% block content %}
 <h1 class="section-title">🛒 浏览产品</h1>
 <p id="purchase-direct-notice"{% if not direct_purchase %} hidden{% endif %}>此账号已获准免付款购买套餐。</p>
+<p id="purchase-discount-notice"{% if not show_registration_discount %} hidden{% endif %}>此账号享有季度及以上套餐八折优惠，页面已显示优惠价。</p>
 <p id="purchase-test-notice"{% if not stripe_test_mode %} hidden{% endif %}>Stripe 测试模式。模拟付款不会扣款，成功后会开通对应套餐。</p>
 {% if static_page %}<p id="purchase-state" role="status"></p>{% endif %}
 <p>当前套餐未到期时，新套餐的天数加到当前到期日，套餐到期后，按新套餐重新开始。</p>
@@ -241,7 +242,7 @@
             <div class="product-name">{{ name }}</div>
             <div class="product-description">完整的Web开发教程和，帮助您快速使用。</div>
             <div class="product-footer">
-                <div class="product-price"><span data-plan-price>{% if direct_purchase %}¥0{% else %}¥{{ '%g'|format(plan.price_cents / 100) }}{% endif %}</span> {{ plan.billing_period }}</div>
+                <div class="product-price"><span data-plan-price="{{ name }}">¥{{ purchase_prices[name] }}</span> {{ plan.billing_period }}</div>
                 <div class="product-payment-buttons">
                     <button class="buy-btn" type="button" data-purchase-plan="{{ name }}"{% if static_page %} disabled{% endif %}>{% if direct_purchase %}直接购买{% else %}微信扫码付款{% endif %}</button>
                     {% if not direct_purchase %}
@@ -440,8 +441,9 @@
             document.getElementById('member-username').textContent = data.username;
             document.getElementById('purchase-direct-notice').hidden = !directPurchase;
             document.getElementById('purchase-test-notice').hidden = !stripeTestMode;
-            if (directPurchase) {
-                document.querySelectorAll('[data-plan-price]').forEach(price => { price.textContent = '¥0'; });
+            document.getElementById('purchase-discount-notice').hidden = !data.show_registration_discount;
+            for (const price of document.querySelectorAll('[data-plan-price]')) {
+                price.textContent = '¥' + data.purchase_prices[price.dataset.planPrice];
             }
             for (const button of document.querySelectorAll('[data-purchase-plan]')) {
                 if (directPurchase && button.dataset.provider === 'alipay') {

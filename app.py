@@ -72,6 +72,7 @@ class User(db.Model):
     can_purchase_without_payment = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     show_flclash_usage = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     stripe_sandbox = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    has_registration_discount = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     expiry_email_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     expiry_email_sent_for = db.Column(db.BigInteger, nullable=False, default=0, server_default='0')
     deleted_at = db.Column(db.DateTime, nullable=True)
@@ -157,6 +158,7 @@ PURCHASE_PLANS = {
         'billing_period': '每季度',
         'icon': '🚀',
         'price_cents': 3000,
+        'registration_discount_eligible': True,
         'activate_total_gb': 100,
         'extend_days': 92,
     },
@@ -164,6 +166,7 @@ PURCHASE_PLANS = {
         'billing_period': '每半年',
         'icon': '📅',
         'price_cents': 6000,
+        'registration_discount_eligible': True,
         'activate_total_gb': 100,
         'extend_days': 183,
     },
@@ -171,6 +174,7 @@ PURCHASE_PLANS = {
         'billing_period': '每年',
         'icon': '🗓️',
         'price_cents': 12000,
+        'registration_discount_eligible': True,
         'activate_total_gb': 100,
         'extend_days': 365,
     },
@@ -269,6 +273,8 @@ with app.app_context(), db.engine.begin() as connection:
             'ALTER TABLE user ADD COLUMN show_flclash_usage BOOLEAN NOT NULL DEFAULT 0')
     if 'stripe_sandbox' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN stripe_sandbox BOOLEAN NOT NULL DEFAULT 0')
+    if 'has_registration_discount' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN has_registration_discount BOOLEAN NOT NULL DEFAULT 0')
     if 'expiry_email_enabled' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN expiry_email_enabled BOOLEAN NOT NULL DEFAULT 1')
     if 'expiry_email_sent_for' not in user_columns:
@@ -914,6 +920,7 @@ def erase_user_records(user):
     user.show_flclash_usage = False
     user.stripe_sandbox = False
     user.expiry_email_enabled = False
+    user.has_registration_discount = False
     user.expiry_email_sent_for = 0
     user.session_version = 0
     user.deleted_at = user.deleted_at or datetime.utcnow()
@@ -1377,6 +1384,13 @@ def index():
 
 @app.route('/register', methods=['GET', 'POST'])
 def register():
+    promo_code = os.environ.get('REGISTRATION_PROMO_CODE', 'quarter80').strip()
+    codes = request.args.getlist('promo')
+    has_discount = bool(promo_code and codes == [promo_code])
+
+    def render_registration(error=None):
+        return render_template('register.html', error=error, has_registration_discount=has_discount)
+
     if request.method == 'POST':
         username = request.form.get('username')
         email = request.form.get('email', '').strip()
@@ -1384,14 +1398,14 @@ def register():
         confirm_password = request.form.get('confirm_password')
 
         if not username or not password:
-            return render_template('register.html', error='请填写用户名和密码')
+            return render_registration(error='请填写用户名和密码')
 
         if password != confirm_password:
-            return render_template('register.html', error='密码不匹配')
+            return render_registration(error='密码不匹配')
 
         if email and (len(email) > 120 or not re.fullmatch(
                 r'[^@\s/\\]+@[^@\s/\\]+', email)):
-            return render_template('register.html', error='请输入有效的邮箱地址')
+            return render_registration(error='请输入有效的邮箱地址')
 
         matching_users = User.query.filter(
             (User.username == username) | (User.email == email) if email else User.username == username)
@@ -1403,10 +1417,10 @@ def register():
             matches = matching_users.all()
             if any(user.deleted_at is None and user.username == username for user in matches):
                 db.session.rollback()
-                return render_template('register.html', error='用户名已存在')
+                return render_registration(error='用户名已存在')
             if email and any(user.deleted_at is None and user.email == email for user in matches):
                 db.session.rollback()
-                return render_template('register.html', error='邮箱已注册')
+                return render_registration(error='邮箱已注册')
 
             if not email:
                 for _ in range(10):
@@ -1416,26 +1430,26 @@ def register():
                 else:
                     db.session.rollback()
                     app.logger.error('生成客户端邮箱失败：随机值重复次数过多')
-                    return render_template('register.html', error='生成客户端邮箱失败，请稍后重试')
+                    return render_registration(error='生成客户端邮箱失败，请稍后重试')
 
             for deleted_user in matches:
                 if deleted_user.deleted_at is not None:
                     filenames.update(erase_user_records(deleted_user))
             db.session.flush()
 
-            user = User(username=username, email=email)
+            user = User(username=username, email=email, has_registration_discount=has_discount)
             user.set_password(password)
             db.session.add(user)
             db.session.commit()
         except SQLAlchemyError:
             db.session.rollback()
-            return render_template('register.html', error='注册保存失败，请联系管理员检查面板')
+            return render_registration(error='注册保存失败，请联系管理员检查面板')
 
         cleanup_ticket_uploads(filenames)
         start_user_session(user)
         return redirect(url_for('home'))
 
-    return render_template('register.html')
+    return render_registration()
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -1870,9 +1884,27 @@ def subscription_content(kind, token):
     return response
 
 
-def purchase_page_data(user):
+def purchase_price_cents(plan, has_discount):
+    amount = plan['price_cents']
+    if has_discount and plan.get('registration_discount_eligible'):
+        return (amount * 80 + 50) // 100
+    return amount
+
+
+def purchase_display_prices(*, has_discount=False, direct_purchase=False):
     return {
-        'direct_purchase': user.can_purchase_without_payment and not user.stripe_sandbox,
+        name: format(Decimal(0 if direct_purchase else purchase_price_cents(plan, has_discount)) / 100, 'f')
+        for name, plan in PURCHASE_PLANS.items() if 'price_cents' in plan
+    }
+
+
+def purchase_page_data(user):
+    direct_purchase = user.can_purchase_without_payment and not user.stripe_sandbox
+    return {
+        'direct_purchase': direct_purchase,
+        'show_registration_discount': user.has_registration_discount and not direct_purchase,
+        'purchase_prices': purchase_display_prices(has_discount=user.has_registration_discount,
+                                                   direct_purchase=direct_purchase),
         'stripe_test_mode': user.stripe_sandbox,
         'purchase_user_id': user.id,
         'purchase_csrf': session.setdefault('purchase_csrf', secrets.token_urlsafe(32)),
@@ -1889,7 +1921,8 @@ def purchase():
     static = cached_member_page(
         'purchase', repr(PURCHASE_PLANS), ['templates/purchase.html'],
         lambda: render_template('purchase.html', username='会员', static_page=True,
-                                purchase_plans=PURCHASE_PLANS, purchase_user_id=None,
+                                purchase_plans=PURCHASE_PLANS, purchase_prices=purchase_display_prices(),
+                                purchase_user_id=None,
                                 purchase_csrf=None),
     )
     if static is not None:
@@ -2303,7 +2336,7 @@ def start_purchase(*, provider='stripe'):
                 r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', purchase_key):
             return jsonify(message='订单请求无效，请刷新页面后重试'), 400
         return start_direct_purchase(user_id, name, purchase_key)
-    amount = plan['price_cents']
+    amount = purchase_price_cents(plan, user.has_registration_discount)
     if provider == 'alipay':
         settings = alipay_settings()
         mobile = data.get('mobile')

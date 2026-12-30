@@ -159,6 +159,10 @@
         <div class="error-message show">{{ error }}</div>
         {% endif %}
 
+        {% if has_registration_discount %}
+        <p class="field-hint">通过此链接注册后，季度及以上套餐享八折优惠。</p>
+        {% endif %}
+
         <form method="POST" id="register-form">
             <div class="form-group">
                 <label for="username">用户名</label>
