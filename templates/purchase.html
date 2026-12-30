@@ -216,7 +216,7 @@
 {% block content %}
 <h1 class="section-title">🛒 浏览产品</h1>
 <p id="purchase-direct-notice"{% if not direct_purchase %} hidden{% endif %}>此账号已获准免付款购买套餐。</p>
-<p id="purchase-discount-notice"{% if not show_registration_discount %} hidden{% endif %}>此账号享有季度及以上套餐八折优惠，页面已显示优惠价。</p>
+<p id="purchase-discount-notice"{% if discount_price_percent|default(100) == 100 %} hidden{% endif %}>此账号购买季度及以上套餐按原价的 <span id="purchase-discount-percent">{{ discount_price_percent|default(100) }}</span>% 付款，页面已显示优惠价。</p>
 <p id="purchase-test-notice"{% if not stripe_test_mode %} hidden{% endif %}>Stripe 测试模式。模拟付款不会扣款，成功后会开通对应套餐。</p>
 {% if static_page %}<p id="purchase-state" role="status"></p>{% endif %}
 <p>当前套餐未到期时，新套餐的天数加到当前到期日，套餐到期后，按新套餐重新开始。</p>
@@ -441,7 +441,8 @@
             document.getElementById('member-username').textContent = data.username;
             document.getElementById('purchase-direct-notice').hidden = !directPurchase;
             document.getElementById('purchase-test-notice').hidden = !stripeTestMode;
-            document.getElementById('purchase-discount-notice').hidden = !data.show_registration_discount;
+            document.getElementById('purchase-discount-notice').hidden = data.discount_price_percent === 100;
+            document.getElementById('purchase-discount-percent').textContent = data.discount_price_percent;
             for (const price of document.querySelectorAll('[data-plan-price]')) {
                 price.textContent = '¥' + data.purchase_prices[price.dataset.planPrice];
             }

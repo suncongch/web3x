@@ -72,7 +72,7 @@ class User(db.Model):
     can_purchase_without_payment = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     show_flclash_usage = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     stripe_sandbox = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
-    has_registration_discount = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    subscription_price_percent = db.Column(db.Integer, nullable=False, default=100, server_default='100')
     expiry_email_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     expiry_email_sent_for = db.Column(db.BigInteger, nullable=False, default=0, server_default='0')
     deleted_at = db.Column(db.DateTime, nullable=True)
@@ -273,8 +273,10 @@ with app.app_context(), db.engine.begin() as connection:
             'ALTER TABLE user ADD COLUMN show_flclash_usage BOOLEAN NOT NULL DEFAULT 0')
     if 'stripe_sandbox' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN stripe_sandbox BOOLEAN NOT NULL DEFAULT 0')
-    if 'has_registration_discount' not in user_columns:
-        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN has_registration_discount BOOLEAN NOT NULL DEFAULT 0')
+    if 'subscription_price_percent' not in user_columns:
+        connection.exec_driver_sql('ALTER TABLE user ADD COLUMN subscription_price_percent INTEGER NOT NULL DEFAULT 100')
+        if 'has_registration_discount' in user_columns:
+            connection.exec_driver_sql('UPDATE user SET subscription_price_percent = 80 WHERE has_registration_discount = 1')
     if 'expiry_email_enabled' not in user_columns:
         connection.exec_driver_sql('ALTER TABLE user ADD COLUMN expiry_email_enabled BOOLEAN NOT NULL DEFAULT 1')
     if 'expiry_email_sent_for' not in user_columns:
@@ -424,7 +426,7 @@ def render_admin_dashboard(filter_pattern=None, filter_error=None):
 def render_admin_users():
     users = (User.query.filter(User.deleted_at.is_(None)).with_entities(User.id, User.username, User.email,
                                       User.can_use_external_nodes, User.can_purchase_without_payment,
-                                      User.show_flclash_usage, User.stripe_sandbox)
+                                      User.show_flclash_usage, User.stripe_sandbox, User.subscription_price_percent)
              .order_by(User.id).paginate(page=admin_page_number(), per_page=10, error_out=False))
     return render_template('admin_users.html', users=users, csrf_token=admin_csrf_token(),
                            usage=admin_user_usage(users.items))
@@ -840,6 +842,33 @@ def admin_update_stripe_sandbox(user_id):
     return update_admin_user_permission(user_id, 'stripe_sandbox', 'Stripe 测试模式')
 
 
+@app.post('/admin/users/<int:user_id>/subscription-discount')
+def admin_update_subscription_discount(user_id):
+    username, password_hash = admin_configuration()
+    if not admin_authenticated(username, password_hash):
+        return redirect(url_for('admin_login'))
+    verify_admin_csrf()
+    page = admin_page_number()
+    value = request.form.get('price_percent', '').strip()
+    if not re.fullmatch(r'[1-9][0-9]?|100', value):
+        flash('套餐折扣请输入 1 到 100 之间的整数百分比。', 'error')
+        return redirect(url_for('admin_users', page=page))
+    try:
+        updated = User.query.filter_by(id=user_id, deleted_at=None).update(
+            {User.subscription_price_percent: int(value)}, synchronize_session=False)
+        if updated != 1:
+            db.session.rollback()
+            abort(404)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('更新用户套餐折扣失败')
+        flash('套餐折扣保存失败，请稍后重试。', 'error')
+    else:
+        flash('季度及以上套餐的折扣已更新。', 'success')
+    return redirect(url_for('admin_users', page=page))
+
+
 def update_admin_user_permission(user_id, field, label):
     username, password_hash = admin_configuration()
     if not admin_authenticated(username, password_hash):
@@ -920,7 +949,7 @@ def erase_user_records(user):
     user.show_flclash_usage = False
     user.stripe_sandbox = False
     user.expiry_email_enabled = False
-    user.has_registration_discount = False
+    user.subscription_price_percent = 100
     user.expiry_email_sent_for = 0
     user.session_version = 0
     user.deleted_at = user.deleted_at or datetime.utcnow()
@@ -1437,7 +1466,7 @@ def register():
                     filenames.update(erase_user_records(deleted_user))
             db.session.flush()
 
-            user = User(username=username, email=email, has_registration_discount=has_discount)
+            user = User(username=username, email=email, subscription_price_percent=80 if has_discount else 100)
             user.set_password(password)
             db.session.add(user)
             db.session.commit()
@@ -1884,16 +1913,16 @@ def subscription_content(kind, token):
     return response
 
 
-def purchase_price_cents(plan, has_discount):
+def purchase_price_cents(plan, price_percent):
     amount = plan['price_cents']
-    if has_discount and plan.get('registration_discount_eligible'):
-        return (amount * 80 + 50) // 100
+    if plan.get('registration_discount_eligible'):
+        return (amount * price_percent + 50) // 100
     return amount
 
 
-def purchase_display_prices(*, has_discount=False, direct_purchase=False):
+def purchase_display_prices(*, price_percent=100, direct_purchase=False):
     return {
-        name: format(Decimal(0 if direct_purchase else purchase_price_cents(plan, has_discount)) / 100, 'f')
+        name: format(Decimal(0 if direct_purchase else purchase_price_cents(plan, price_percent)) / 100, 'f')
         for name, plan in PURCHASE_PLANS.items() if 'price_cents' in plan
     }
 
@@ -1902,8 +1931,8 @@ def purchase_page_data(user):
     direct_purchase = user.can_purchase_without_payment and not user.stripe_sandbox
     return {
         'direct_purchase': direct_purchase,
-        'show_registration_discount': user.has_registration_discount and not direct_purchase,
-        'purchase_prices': purchase_display_prices(has_discount=user.has_registration_discount,
+        'discount_price_percent': user.subscription_price_percent if not direct_purchase else 100,
+        'purchase_prices': purchase_display_prices(price_percent=user.subscription_price_percent,
                                                    direct_purchase=direct_purchase),
         'stripe_test_mode': user.stripe_sandbox,
         'purchase_user_id': user.id,
@@ -2336,7 +2365,7 @@ def start_purchase(*, provider='stripe'):
                 r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', purchase_key):
             return jsonify(message='订单请求无效，请刷新页面后重试'), 400
         return start_direct_purchase(user_id, name, purchase_key)
-    amount = purchase_price_cents(plan, user.has_registration_discount)
+    amount = purchase_price_cents(plan, user.subscription_price_percent)
     if provider == 'alipay':
         settings = alipay_settings()
         mobile = data.get('mobile')
