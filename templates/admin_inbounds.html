@@ -18,7 +18,7 @@
     .inbound-save { margin-top: 16px; }
 </style>
 <section class="card">
-    <a href="{{ url_for('admin_users') }}">← 返回用户管理</a>
+    <a href="{{ url_for('admin_users', page=return_page, _anchor=('user-' ~ user.id) if user else None) }}">← 返回用户管理</a>
     {% if user %}
     <h1>编辑 {{ user.username }} 的入站</h1>
     {% if client %}

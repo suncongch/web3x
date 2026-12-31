@@ -17,13 +17,12 @@
     {% endwith %}
     <p>共 {{ users.total }} 位用户。点击“查看订单”查看该用户的订单，或前往 <a href="{{ url_for('admin_tickets') }}">工单管理</a> 处理客服工单。</p>
     <p><a href="{{ url_for('admin_inbounds') }}">设置默认入站</a></p>
-    <p>套餐折扣按实付比例填写，80% 为八折，100% 为原价。</p>
     <div class="table-wrap">
         <table>
             <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>流量（剩余 / 总量）</th><th>到期时间（北京时间）</th><th>外部节点</th><th>免付款购买</th><th>FlClash</th><th>Stripe 测试</th><th>季付及以上折扣</th><th>订单</th><th>入站</th><th>操作</th></tr></thead>
             <tbody>
                 {% for user in users.items %}
-                <tr>
+                <tr id="user-{{ user.id }}">
                     <td>{{ user.id }}</td><td>{{ user.username }}</td><td>{{ user.email }}</td>
                     {% set stats = usage.get(user.id) %}
                     <td>{{ stats.traffic if stats else '未开通' }}</td>
@@ -45,16 +44,16 @@
                     </td>
                     {% endfor %}
                     <td>
-                        <form method="post" action="{{ url_for('admin_update_subscription_discount', user_id=user.id, page=users.page) }}">
+                        <form class="user-discount" method="post" action="{{ url_for('admin_update_subscription_discount', user_id=user.id, page=users.page) }}">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="number" name="price_percent" min="1" max="100" step="1" required
                                    value="{{ user.subscription_price_percent }}" aria-label="{{ user.username }} 的实付百分比"
                                    style="display: inline; width: 5em;"> %
-                            <button type="submit">保存</button>
+                            <span role="status" data-save-status></span>
                         </form>
                     </td>
                     <td><a href="{{ url_for('admin_user_orders', user_id=user.id) }}">查看订单</a></td>
-                    <td><a href="{{ url_for('admin_inbounds', user_id=user.id) }}">编辑入站</a></td>
+                    <td><a data-edit-inbounds href="{{ url_for('admin_inbounds', user_id=user.id, page=users.page) }}">编辑入站</a></td>
                     <td><a href="{{ url_for('admin_delete_user', user_id=user.id) }}" style="color: #9b2c2c;">删除用户</a></td>
                 </tr>
                 {% else %}
@@ -70,6 +69,91 @@
     </nav>
 </section>
 <script>
+    async function saveUserSetting(form, body) {
+        const response = await fetch(form.action, {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            body,
+            keepalive: form.classList.contains('user-discount'),
+        });
+        if (response.redirected) {
+            throw new Error('请重新登录管理员后台。');
+        }
+        if (!response.headers.get('Content-Type')?.includes('application/json')) {
+            throw new Error('保存失败，请刷新页面后重试。');
+        }
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || '保存失败，请重试。');
+        }
+        return result;
+    }
+
+    for (const form of document.querySelectorAll('.user-discount')) {
+        const input = form.elements.price_percent;
+        const status = form.querySelector('[data-save-status]');
+        let saved = Number(input.value);
+
+        async function saveDiscount() {
+            if (input.disabled || !input.reportValidity() || Number(input.value) === saved) {
+                return;
+            }
+            const body = new FormData(form);
+            body.set('price_percent', String(Number(input.value)));
+            input.disabled = true;
+            status.textContent = '保存中…';
+            try {
+                const result = await saveUserSetting(form, body);
+                saved = result.price_percent;
+                input.value = saved;
+                status.textContent = '已保存';
+            } catch (error) {
+                status.textContent = error.message || '保存失败，请重试。';
+            } finally {
+                input.disabled = false;
+            }
+        }
+
+        input.addEventListener('change', saveDiscount);
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            saveDiscount();
+        });
+    }
+
+    const userTable = document.querySelector('.admin-users .table-wrap');
+    const scrollKey = 'admin-users:{{ users.page }}:';
+    for (const link of userTable.querySelectorAll('[data-edit-inbounds]')) {
+        link.addEventListener('click', () => {
+            try {
+                sessionStorage.setItem(scrollKey + '#' + link.closest('tr').id, JSON.stringify({
+                    top: window.scrollY,
+                    left: userTable.scrollLeft,
+                }));
+            } catch {
+                // The row anchor still works when session storage is unavailable.
+            }
+        });
+    }
+
+    if (window.location.hash.startsWith('#user-')) {
+        window.addEventListener('pageshow', () => {
+            try {
+                const key = scrollKey + window.location.hash;
+                const position = JSON.parse(sessionStorage.getItem(key));
+                if (position) {
+                    sessionStorage.removeItem(key);
+                    requestAnimationFrame(() => {
+                        window.scrollTo(0, position.top);
+                        userTable.scrollLeft = position.left;
+                    });
+                }
+            } catch {
+                // Keep the browser's row anchor position.
+            }
+        });
+    }
+
     for (const form of document.querySelectorAll('.user-permission')) {
         const checkbox = form.elements.enabled;
         const status = form.querySelector('[data-save-status]');
@@ -81,21 +165,7 @@
             status.textContent = '保存中…';
             form.removeAttribute('title');
             try {
-                const response = await fetch(form.action, {
-                    method: 'POST',
-                    headers: { Accept: 'application/json' },
-                    body,
-                });
-                if (response.redirected) {
-                    throw new Error('请重新登录管理员后台。');
-                }
-                if (!response.headers.get('Content-Type')?.includes('application/json')) {
-                    throw new Error('保存失败，请刷新页面后重试。');
-                }
-                const result = await response.json();
-                if (!response.ok || !result.success) {
-                    throw new Error(result.message || '保存失败，请重试。');
-                }
+                const result = await saveUserSetting(form, body);
                 checkbox.checked = result.enabled;
                 status.textContent = '已保存';
             } catch (error) {

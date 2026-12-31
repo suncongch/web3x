@@ -640,6 +640,7 @@ def admin_inbounds(user_id):
         verify_admin_csrf()
 
     user = User.query.filter_by(id=user_id, deleted_at=None).first_or_404() if user_id is not None else None
+    return_page = admin_page_number() if user else None
     defaults = configured_inbounds(DEFAULT_INBOUNDS_KEY)
     key = f'user_inbounds_{user.id}' if user else DEFAULT_INBOUNDS_KEY
     inbounds, selected, client = [], set(), None
@@ -675,7 +676,7 @@ def admin_inbounds(user_id):
                 store_inbounds(key, requested)
                 db.session.commit()
                 flash('入站设置已保存。', 'success')
-                return redirect(url_for('admin_inbounds', user_id=user_id))
+                return redirect(url_for('admin_inbounds', user_id=user_id, page=return_page))
     except PanelError as exc:
         current_app.logger.warning('入站管理失败：%s', exc)
         error, status = f'{exc}。请刷新后核对面板中的当前设置。', 502
@@ -685,7 +686,7 @@ def admin_inbounds(user_id):
         error, status = '保存失败，请刷新后核对当前设置。', 500
 
     return render_template('admin_inbounds.html', user=user, inbounds=inbounds, selected=selected,
-                           default_ids=defaults, client=client, error=error,
+                           default_ids=defaults, client=client, error=error, return_page=return_page,
                            csrf_token=admin_csrf_token()), status
 
 
@@ -849,9 +850,13 @@ def admin_update_subscription_discount(user_id):
         return redirect(url_for('admin_login'))
     verify_admin_csrf()
     page = admin_page_number()
+    is_ajax = request.accept_mimetypes.best == 'application/json'
     value = request.form.get('price_percent', '').strip()
     if not re.fullmatch(r'[1-9][0-9]?|100', value):
-        flash('套餐折扣请输入 1 到 100 之间的整数百分比。', 'error')
+        message = '套餐折扣请输入 1 到 100 之间的整数百分比。'
+        if is_ajax:
+            return jsonify(success=False, message=message), 400
+        flash(message, 'error')
         return redirect(url_for('admin_users', page=page))
     try:
         updated = User.query.filter_by(id=user_id, deleted_at=None).update(
@@ -863,8 +868,13 @@ def admin_update_subscription_discount(user_id):
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.exception('更新用户套餐折扣失败')
-        flash('套餐折扣保存失败，请稍后重试。', 'error')
+        message = '套餐折扣保存失败，请稍后重试。'
+        if is_ajax:
+            return jsonify(success=False, message=message), 500
+        flash(message, 'error')
     else:
+        if is_ajax:
+            return jsonify(success=True, price_percent=int(value))
         flash('季度及以上套餐的折扣已更新。', 'success')
     return redirect(url_for('admin_users', page=page))
 
